@@ -86,10 +86,6 @@ static void kernel_draw_text(int x, int y, const char* text, uint32_t color) {
 }
 
 static char kernel_get_key(void) {
-    kbd_poll();
-    if (kbd_has_character()) {
-        return kbd_get_char();
-    }
     return 0;
 }
 

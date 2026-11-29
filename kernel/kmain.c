@@ -12,7 +12,6 @@
 #include <kernel/drivers/video/gfx.h>
 #include <kernel/drivers/video/fb_console.h>
 
-#include <kernel/drivers/input/keyboard.h>
 #include <kernel/drivers/input/mouse_ps2.h>
 
 #include <kernel/drivers/net/net.h>
@@ -183,15 +182,6 @@ static void run_ttf_debug_screen(void) {
     fb_present();
 
     while (1) {
-        uint16_t sc;
-        while ((sc = kbd_pop_event()) != 0) {
-            if (sc == 0x01 || sc == 0x3B) {
-                fb_console_set_enabled(true);
-                fb_clear(0x00000000);
-                fb_present();
-                return;
-            }
-        }
         asm volatile("hlt");
     }
 }
@@ -243,7 +233,6 @@ void kernel_main(uint32_t magic, multiboot_info_t* mbi) {
     gfx_init();
     fb_console_init(0x00FFFFFF, 0x00000000);
 
-    kbd_init();
     ps2_mouse_init();
 
     net_init();
@@ -280,11 +269,6 @@ void kernel_main(uint32_t magic, multiboot_info_t* mbi) {
     session_init();
 
     while (1) {
-        uint16_t sc;
-        while ((sc = kbd_pop_event()) != 0) {
-            session_handle_scancode(sc);
-        }
-
         if (ehci_read_char) {
             char ch = 0;
             if (ehci_read_char(&ch, 1) > 0 && ch != 0) {

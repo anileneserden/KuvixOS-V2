@@ -5,7 +5,6 @@
 #include <kernel/printk.h>
 #include <kernel/memory/kmalloc.h>
 #include <kernel/drivers/video/fb_console.h>
-#include <kernel/drivers/input/keyboard.h>
 
 // Shell prompt fonksiyonunu dışarıdan çağırabilmek için:
 extern void shell_print_prompt(void);
@@ -43,11 +42,11 @@ void cmd_passwd_start(int argc, char** argv) {
     fb_console_flush();
 }
 
-// Şifre değiştirme aktifken klavye tuşlarını yakalayan fonksiyon
+// Şifre değiştirme aktifken gelen karakter/tuş kodunu işleyen fonksiyon
 int passwd_handle_scancode(uint16_t scancode) {
     if (!passwd_active) return 0;
 
-    char c = kbd_scancode_to_ascii(scancode);
+    char c = (char)(scancode & 0xFF);
     if (c == 0) return 1;
 
     if (c == '\n' || c == '\r') {

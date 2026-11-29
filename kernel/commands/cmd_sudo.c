@@ -4,7 +4,6 @@
 #include <init/session.h>
 #include <lib/shell.h>
 #include <kernel/fs/vfs.h>
-#include <kernel/drivers/input/keyboard.h>
 #include <kernel/drivers/video/fb_console.h>
 
 extern command_t _cmd_start[];
@@ -14,29 +13,14 @@ extern int authenticate_user(const char* username, const char* password, int sta
 extern void session_save_previous(uint32_t uid, const char* username, const char* home);
 
 static void sudo_get_password(char* buf, int max_len) {
-    int len = 0;
+    if (!buf || max_len <= 0) return;
+
     printk("[sudo] root password for %s: ", session_get_current()->username);
+    printk("\n");
     fb_console_flush();
-    
-    while (1) {
-        char c = kbd_get_char();
-        if (c == '\n' || c == '\r') {
-            printk("\n");
-            fb_console_flush();
-            break;
-        } else if (c == '\b' || c == 127) {
-            if (len > 0) {
-                len--;
-                printk("\b \b");
-                fb_console_flush();
-            }
-        } else if (c >= 32 && c < 127 && len < max_len - 1) {
-            buf[len++] = c;
-            printk("*");
-            fb_console_flush();
-        }
-    }
-    buf[len] = '\0';
+
+    // PS/2 klavye ayrıldı; yeni klavye/keymap okuyucusu bağlanana kadar boş şifre döner
+    buf[0] = '\0';
 }
 
 void cmd_sudo(int argc, char** argv) {

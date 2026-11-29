@@ -8,7 +8,6 @@
 #include <kernel/drivers/video/gfx.h>
 #include <kernel/drivers/rtc/rtc.h>
 #include <kernel/drivers/input/mouse_ps2.h>
-#include <kernel/drivers/input/keyboard.h>
 #include <kernel/fs/kvxfs.h>
 #include <kernel/drivers/video/login_api.h> // Çekirdekteki LoginAPI tanımı için
 
@@ -99,12 +98,6 @@ static void kernel_get_mouse(login_mouse_state_t* state) {
 }
 
 static char kernel_get_key(void) {
-    kbd_poll();
-
-    if (kbd_has_character()) {
-        return kbd_get_char();
-    }
-
     return 0;
 }
 

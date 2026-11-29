@@ -19,8 +19,6 @@ extern void load_login_module(const char* path);
 #define LOGIN_DEBUG(fmt, ...) ((void)0)
 #endif
 
-extern char kbd_scancode_to_ascii(uint16_t scancode);
-
 static user_session_t current_session;
 static int is_logged_in = 0;
 static int require_password = 1; // Varsayılan olarak şifre istesin
@@ -285,6 +283,8 @@ void session_init(void) {
     pass_pos = 0;
     has_previous_session = 0;
 
+    load_session_config();
+
     session_set_user(0, "anil", "/home/anil");
     vfs_set_cwd("/home/anil");
     shell_set_username("anil");
@@ -310,7 +310,7 @@ void session_handle_scancode(uint16_t scancode) {
         return;
     }
 
-    char c = kbd_scancode_to_ascii(scancode);
+    char c = (char)(scancode & 0xFF);
     if (c == 0) return;
 
     if (c == '\n' || c == '\r') {

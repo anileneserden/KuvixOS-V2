@@ -2,7 +2,6 @@
 #include <lib/shell.h>
 
 #include <kernel/printk.h>
-#include <kernel/kbd.h>
 #include <lib/commands.h>
 #include <kernel/drivers/video/fb_console.h>
 #include <kernel/drivers/video/fb.h>
@@ -14,7 +13,6 @@
 #include <stddef.h>
 
 #include <kernel/fs/vfs.h>
-#include <kernel/drivers/input/keyboard.h>
 #include <init/session.h>
 
 #define SHELL_TTF_CELL_W  11
@@ -538,13 +536,7 @@ void shell_handle_scancode(uint16_t ev) {
         return;
     }
 
-    uint8_t sc = (uint8_t)(ev & 0xFF);
-    uint8_t is_e0 = ((ev & 0xFF00) == 0xE000);
-
-    if (is_e0) return;
-    if (sc & 0x80) return;
-
-    char c = kbd_scancode_to_ascii(sc);
+    char c = (char)(ev & 0xFF);
     if (!c) return;
     shell_handle_char(c);
 }
