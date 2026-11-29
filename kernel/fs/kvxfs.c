@@ -45,12 +45,50 @@ typedef struct {
 
 static kvx_meta_t g_meta;
 static int g_inited = 0;
+static uint32_t g_kvx_part_lba = 0;
 // Statik buffer yerine doğrudan metadata boyutuna göre dinamik alan ayırıyoruz
 static uint8_t g_io_buf[((sizeof(kvx_meta_t) + 511) / 512) * 512];
 
 static void mem_zero(void* p, uint32_t n) {
     uint8_t* b = (uint8_t*)p;
     for (uint32_t i = 0; i < n; i++) b[i] = 0;
+}
+
+static uint32_t kvxfs_detect_p2_lba(void) {
+    uint8_t mbr[512];
+    mem_zero(mbr, sizeof(mbr));
+    if (!block_read(0, 1, mbr)) return 0;
+    if (mbr[510] != 0x55 || mbr[511] != 0xAA) return 0;
+
+    /* MBR 3. partition entry (sda3): 0x1BE + 32 = 0x1DE; start LBA offset +8 */
+    uint32_t p3_start =
+        (uint32_t)mbr[0x1DE + 8] |
+        ((uint32_t)mbr[0x1DE + 9] << 8) |
+        ((uint32_t)mbr[0x1DE + 10] << 16) |
+        ((uint32_t)mbr[0x1DE + 11] << 24);
+
+    if (p3_start == 0 || p3_start >= 600000000u) return 0;
+    return p3_start;
+}
+
+static void kvxfs_refresh_part_lba(void) {
+    uint32_t p2 = kvxfs_detect_p2_lba();
+    if (p2 > 0) {
+        if (g_kvx_part_lba != p2) {
+            g_kvx_part_lba = p2;
+            printk("KVXFS: MBR p2 baslangic LBA = %u\n", g_kvx_part_lba);
+        }
+    } else {
+        g_kvx_part_lba = 0;
+    }
+}
+
+static int kvxfs_dev_read(uint32_t rel_lba, uint32_t count, void* buf) {
+    return block_read((uint64_t)g_kvx_part_lba + (uint64_t)rel_lba, count, buf);
+}
+
+static int kvxfs_dev_write(uint32_t rel_lba, uint32_t count, const void* buf) {
+    return block_write((uint64_t)g_kvx_part_lba + (uint64_t)rel_lba, count, buf);
 }
 
 static int is_persist_path(const char* path) {
@@ -141,7 +179,7 @@ static int kvxfs_path_is_direct_child(const char* parent, const char* child) {
 
 static int meta_read(void) {
     mem_zero(g_io_buf, sizeof(g_io_buf));
-    if (!block_read(KVX_META_LBA, KVX_META_SECTORS, g_io_buf)) return 0;
+    if (!kvxfs_dev_read(KVX_META_LBA, KVX_META_SECTORS, g_io_buf)) return 0;
     memcpy(&g_meta, g_io_buf, sizeof(g_meta));
     return 1;
 }
@@ -150,7 +188,7 @@ static int meta_write(void) {
     mem_zero(g_io_buf, sizeof(g_io_buf));
     memcpy(g_io_buf, &g_meta, sizeof(g_meta));
     for (volatile int i = 0; i < 30000; i++) io_wait();
-    if (!block_write(KVX_META_LBA, KVX_META_SECTORS, g_io_buf)) return 0;
+    if (!kvxfs_dev_write(KVX_META_LBA, KVX_META_SECTORS, g_io_buf)) return 0;
     for (volatile int i = 0; i < 50000; i++) io_wait();
     return 1;
 }
@@ -181,6 +219,7 @@ static void kvxfs_tree_walk(const char* root_path, int depth) {
 int kvxfs_init(void) {
     if (g_inited) return 1;
     if (!ata_pio_is_ready()) return 0;
+    kvxfs_refresh_part_lba();
     if (!meta_read()) return 0;
     if (strncmp(g_meta.magic, KVX_MAGIC, 6) != 0) return 0;
     g_inited = 1;
@@ -189,6 +228,7 @@ int kvxfs_init(void) {
 
 int kvxfs_format(void) {
     if (!ata_pio_is_ready()) return 0;
+    kvxfs_refresh_part_lba();
     mem_zero(&g_meta, sizeof(g_meta));
     memcpy(g_meta.magic, KVX_MAGIC, 6);
     g_meta.file_count = 0;
@@ -268,7 +308,7 @@ int kvxfs_write_all(const char* path, const uint8_t* data, uint32_t size) {
         mem_zero(sec, 512);
         uint32_t take = (size - s * 512 > 512) ? 512 : (size - s * 512);
         if (data) memcpy(sec, data + (s * 512), take);
-        block_write(start + s, 1, sec);
+        kvxfs_dev_write(start + s, 1, sec);
     }
     g_meta.ent[idx].start_lba = start;
     g_meta.ent[idx].size = size;
@@ -345,7 +385,7 @@ int kvxfs_read_all(const char* path, uint8_t* out, uint32_t cap, uint32_t* out_s
     uint32_t sectors = (sz + 511u) / 512u;
     uint8_t sec[512];
     for (uint32_t s = 0; s < sectors; s++) {
-        block_read(ent->start_lba + s, 1, sec);
+        kvxfs_dev_read(ent->start_lba + s, 1, sec);
         uint32_t take = (sz - s * 512 > 512) ? 512 : (sz - s * 512);
         memcpy(out + (s * 512), sec, take);
     }
@@ -355,6 +395,7 @@ int kvxfs_read_all(const char* path, uint8_t* out, uint32_t cap, uint32_t* out_s
 
 int kvxfs_read_at(const char* path, void* out, uint32_t offset, uint32_t n, uint32_t* out_nread) {
     if (!path || !out) return 0;
+    if (!kvxfs_init()) return 0;
     
     char clean[64];
     kvxfs_trim_path(path, clean, 64);
@@ -376,7 +417,7 @@ int kvxfs_read_at(const char* path, void* out, uint32_t offset, uint32_t n, uint
     uint32_t sector_idx = offset / 512;
     uint32_t offset_in_sector = offset % 512;
     
-    block_read(start_lba + sector_idx, 1, sec);
+    kvxfs_dev_read(start_lba + sector_idx, 1, sec);
     memcpy(out, sec + offset_in_sector, n);
 
     *out_nread = n;

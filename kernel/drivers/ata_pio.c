@@ -33,16 +33,25 @@ static ata_disk_t* g_root_disk = 0;
 
 /* --- Yardımcı Fonksiyonlar --- */
 
+static void ata_io_delay(uint16_t base) {
+    for (int i = 0; i < 4; i++) {
+        (void)inb(base + ATA_REG_STATUS);
+    }
+}
+
 static int ata_wait_not_busy(uint16_t base) {
-    for (int i = 0; i < 1000000; i++) {
-        if (!(inb(base + ATA_REG_STATUS) & ATA_SR_BSY)) return 1;
+    for (int i = 0; i < 2000000; i++) {
+        uint8_t st = inb(base + ATA_REG_STATUS);
+        if (st == 0xFF) return 0;
+        if (!(st & ATA_SR_BSY)) return 1;
     }
     return 0;
 }
 
 static int ata_wait_drq(uint16_t base) {
-    for (int i = 0; i < 1000000; i++) {
+    for (int i = 0; i < 2000000; i++) {
         uint8_t status = inb(base + ATA_REG_STATUS);
+        if (status == 0xFF) return 0;
         if (status & ATA_SR_ERR) return 0;
         if (status & ATA_SR_DRQ) return 1;
     }
@@ -66,9 +75,9 @@ int ata_pio_read_disk(ata_disk_t* disk, uint32_t lba, void* out) {
     uint16_t base = disk->base;
     if (!ata_wait_not_busy(base)) return 0;
 
-    // 0xE0 (Master) veya 0xF0 (Slave) + LBA bit
     outb(base + ATA_REG_HDDEVSEL,
          (disk->drive == 0xA0 ? 0xE0 : 0xF0) | ((lba >> 24) & 0x0F));
+    ata_io_delay(base);
 
     outb(base + ATA_REG_SECCOUNT, 1);
     outb(base + ATA_REG_LBA0, (uint8_t)lba);
@@ -92,6 +101,7 @@ int ata_pio_write_disk(ata_disk_t* disk, uint32_t lba, const void* in) {
 
     outb(base + ATA_REG_HDDEVSEL,
          (disk->drive == 0xA0 ? 0xE0 : 0xF0) | ((lba >> 24) & 0x0F));
+    ata_io_delay(base);
 
     outb(base + ATA_REG_SECCOUNT, 1);
     outb(base + ATA_REG_LBA0, (uint8_t)lba);
@@ -104,11 +114,8 @@ int ata_pio_write_disk(ata_disk_t* disk, uint32_t lba, const void* in) {
     const uint16_t* src = (const uint16_t*)in;
     for (int i = 0; i < 256; i++) outw(base + ATA_REG_DATA, src[i]);
 
-    // VirtualBox/QEMU için flush
     outb(base + ATA_REG_COMMAND, ATA_CMD_CACHE_FLUSH);
-
-    // 400ns kuralı: 4 kez status oku
-    for (int i = 0; i < 4; i++) inb(base + ATA_REG_STATUS);
+    ata_io_delay(base);
 
     return ata_wait_not_busy(base);
 }
@@ -160,23 +167,50 @@ void ata_pio_scan_all(void) {
             uint8_t  drive = drives[d];
 
             outb(base + ATA_REG_HDDEVSEL, drive);
-            for (int i = 0; i < 4; i++) inb(base + ATA_REG_STATUS);
+            ata_io_delay(base);
 
+            /* Sürücü/kanal bağlı değilse status genelde 0xFF döner */
+            uint8_t pre_status = inb(base + ATA_REG_STATUS);
+            if (pre_status == 0xFF) {
+                printk("[ATA-DBG] base=%x drv=%x pre=0xFF\n", base, drive);
+                continue;
+            }
+
+            outb(base + ATA_REG_SECCOUNT, 0);
+            outb(base + ATA_REG_LBA0, 0);
+            outb(base + ATA_REG_LBA1, 0);
+            outb(base + ATA_REG_LBA2, 0);
             outb(base + ATA_REG_COMMAND, ATA_CMD_IDENTIFY);
+            ata_io_delay(base);
 
             uint8_t status = inb(base + ATA_REG_STATUS);
-            if (status == 0xFF || status == 0) continue;
+            if (status == 0x00 || status == 0xFF) {
+                printk("[ATA-DBG] base=%x drv=%x id_st=%x\n", base, drive, status);
+                continue;
+            }
 
-            if (!ata_wait_not_busy(base)) continue;
+            if (!ata_wait_not_busy(base)) {
+                printk("[ATA-DBG] base=%x drv=%x bsy_timeout\n", base, drive);
+                continue;
+            }
+
+            status = inb(base + ATA_REG_STATUS);
+            if (status & ATA_SR_ERR) {
+                printk("[ATA-DBG] base=%x drv=%x err_st=%x\n", base, drive, status);
+                continue;
+            }
 
             uint8_t l1 = inb(base + ATA_REG_LBA1);
             uint8_t l2 = inb(base + ATA_REG_LBA2);
+            if (!(l1 == 0 && l2 == 0)) {
+                printk("[ATA-DBG] base=%x drv=%x non_ata l1=%x l2=%x\n", base, drive, l1, l2);
+                continue;
+            }
 
-            // ATAPI/CDROM genelde LBA1/LBA2 != 0 gelir.
-            // Burada sadece ATA HDD kabul ediyoruz.
-            if (!(l1 == 0 && l2 == 0)) continue;
-
-            if (!ata_wait_drq(base)) continue;
+            if (!ata_wait_drq(base)) {
+                printk("[ATA-DBG] base=%x drv=%x drq_timeout st=%x\n", base, drive, inb(base + ATA_REG_STATUS));
+                continue;
+            }
 
             uint16_t data[256];
             for (int i = 0; i < 256; i++) data[i] = inw(base + ATA_REG_DATA);
@@ -200,7 +234,6 @@ void ata_pio_scan_all(void) {
 
     g_ready = (g_disk_count > 0);
 
-    // Root disk seç: Primary master varsa onu seç
     if (g_ready) {
         for (int i = 0; i < g_disk_count; i++) {
             if (g_disks[i].base == 0x1F0 && g_disks[i].drive == 0xA0) {
@@ -208,7 +241,6 @@ void ata_pio_scan_all(void) {
                 break;
             }
         }
-        // yoksa ilk disk
         if (!g_root_disk) g_root_disk = &g_disks[0];
 
         printk("[ATA] root=%s base=%x drive=%x\n",

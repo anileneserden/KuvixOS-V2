@@ -11,6 +11,12 @@ ISO    = iso
 KERNEL = $(BUILD)/kernel.elf
 IMAGE  = KuvixOS.iso
 
+AIO_IMG        = /home/anil/KuvixOS-V2/main/disk-aio.img
+DISK_IMG       = /home/anil/KuvixOS-V2/main/disk.img
+KMS_MNT        = /home/anil/KuvixOS-V2/mountPoint
+LEGACY_KMS_MNT = /home/anil/KuvixFSMountSystem/mnt
+BOOT_MNT       ?= /tmp/verify_p1
+
 CFLAGS  = -m32 -ffreestanding -O2 -Wall -Wextra \
           -fno-pie -fno-stack-protector -fno-builtin \
           -mno-sse -mno-sse2 -mno-mmx -mno-80387 -msoft-float \
@@ -99,7 +105,7 @@ $(BUILD)/%.o: %.c
 
 $(BUILD)/%.o: %.S
 	@mkdir -p $(dir $@)
-	$(CC) $(ASFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/%.o: %.asm
 	@mkdir -p $(dir $@)
@@ -129,19 +135,32 @@ iso: $(KERNEL)
 	@echo '}' >> $(ISO)/boot/grub/grub.cfg
 	grub2-mkrescue -o $(IMAGE) $(ISO)
 
-# --- Çalıştır ---
+# --- Yeni derlenen kernel.elf'i bağlı p1 (/boot) dizinine kopyala ---
+install-kernel-aio: $(KERNEL)
+	@if [ ! -d "$(BOOT_MNT)/boot" ]; then \
+		echo "❌ HATA: $(BOOT_MNT)/boot bulunamadı. Önce p1 bölümünü $(BOOT_MNT) dizinine mount et."; \
+		exit 1; \
+	fi
+	cp $(KERNEL) $(BOOT_MNT)/boot/kernel.elf
+	@echo "✅ $(KERNEL) -> $(BOOT_MNT)/boot/kernel.elf kopyalandı."
+
+# --- Çalıştır (ISO + disk.img) ---
 run: iso
-	@if mountpoint -q /home/anil/KuvixFSMountSystem/mnt; then \
-		echo "⚠️  UYARI: disk.img şu anda FUSE (mnt) üzerinde bağlı! Güvenlik için unmount ediliyor..."; \
-		fusermount -u /home/anil/KuvixFSMountSystem/mnt || true; \
+	@if mountpoint -q "$(LEGACY_KMS_MNT)"; then \
+		echo "⚠️  UYARI: $(LEGACY_KMS_MNT) bağlı! Güvenlik için unmount ediliyor..."; \
+		fusermount -u "$(LEGACY_KMS_MNT)" || true; \
+	fi
+	@if mountpoint -q "$(KMS_MNT)"; then \
+		echo "⚠️  UYARI: $(KMS_MNT) bağlı! Güvenlik için unmount ediliyor..."; \
+		kms -u "$(KMS_MNT)" || fusermount -u "$(KMS_MNT)" || true; \
 	fi
 
-	@if [ -f /home/anil/KuvixOS-V2/main/disk.img ]; then \
-		chmod 666 /home/anil/KuvixOS-V2/main/disk.img; \
+	@if [ -f "$(DISK_IMG)" ]; then \
+		chmod 666 "$(DISK_IMG)"; \
 	fi
 
 	qemu-system-i386 -cdrom $(IMAGE) \
-		-drive file=/home/anil/KuvixOS-V2/main/disk.img,format=raw,index=0,media=disk \
+		-drive file=$(DISK_IMG),format=raw,index=0,media=disk \
 		-drive if=none,id=usbstick,file=/tmp/usb_test.img,format=raw \
 		-device usb-ehci,id=ehci \
 		-device usb-storage,drive=usbstick,bus=ehci.0 \
@@ -153,7 +172,37 @@ run: iso
 		-rtc base=localtime \
 		-m 256M -serial stdio
 
+# --- Çalıştır (MBR + GRUB + KVXFS tek disk: disk-aio.img) ---
+run-aio: $(KERNEL)
+	@if mountpoint -q "$(LEGACY_KMS_MNT)"; then \
+		echo "⚠️  UYARI: $(LEGACY_KMS_MNT) bağlı! Güvenlik için unmount ediliyor..."; \
+		fusermount -u "$(LEGACY_KMS_MNT)" || true; \
+	fi
+	@if mountpoint -q "$(KMS_MNT)"; then \
+		echo "⚠️  UYARI: $(KMS_MNT) bağlı! Güvenlik için unmount ediliyor..."; \
+		kms -u "$(KMS_MNT)" || fusermount -u "$(KMS_MNT)" || true; \
+	fi
+
+	@if [ ! -f "$(AIO_IMG)" ]; then \
+		echo "❌ HATA: $(AIO_IMG) bulunamadı!"; \
+		exit 1; \
+	fi
+	@chmod 666 "$(AIO_IMG)"
+
+	qemu-system-i386 \
+		-drive file=$(AIO_IMG),format=raw,index=0,media=disk \
+		-drive if=none,id=usbstick,file=/tmp/usb_test.img,format=raw \
+		-device usb-ehci,id=ehci \
+		-device usb-storage,drive=usbstick,bus=ehci.0 \
+		-device usb-kbd,bus=ehci.0 \
+		-boot c \
+		-vga std \
+		-display sdl,gl=on \
+		-net nic,model=e1000 -net user \
+		-rtc base=localtime \
+		-m 512M -serial stdio
+
 clean:
 	rm -rf $(BUILD) $(ISO) $(IMAGE)
 
-.PHONY: all iso run clean
+.PHONY: all iso install-kernel-aio run run-aio clean
