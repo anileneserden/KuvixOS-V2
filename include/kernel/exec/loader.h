@@ -12,6 +12,7 @@ typedef struct {
     uint32_t (*pci_read32)(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset);
     void (*pci_write32)(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset, uint32_t value);
     void* (*dma_alloc)(uint32_t size, uint32_t align);
+    void* (*getDriverFunction)(const char* driver_name, const char* function_name);
 } KernelAPI;
 
 typedef struct {
