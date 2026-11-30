@@ -161,10 +161,11 @@ run: iso
 
 	qemu-system-i386 -cdrom $(IMAGE) \
 		-drive file=$(DISK_IMG),format=raw,index=0,media=disk \
-		-drive if=none,id=usbstick,file=/tmp/usb_test.img,format=raw \
+		-drive if=none,id=usbstick,file=/home/anil/KuvixOS-V2/main/disk-usb.img,format=raw \
 		-device usb-ehci,id=ehci \
 		-device usb-storage,drive=usbstick,bus=ehci.0 \
 		-device usb-kbd,bus=ehci.0 \
+		-device usb-tablet,bus=ehci.0 \
 		-boot d \
 		-vga std \
 		-display sdl,gl=on \

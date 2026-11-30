@@ -254,7 +254,7 @@ void kernel_main(uint32_t magic, multiboot_info_t* mbi) {
 
     test_vfs_disk_access();
 
-    //load_driver_module("/sys/drivers/rtc.kdf");
+    load_driver_module_named("rtc", "/sys/drivers/rtc");
     load_driver_module_named("ehci", "/sys/drivers/ehci");
 
     driver_read_fn ehci_read_char = (driver_read_fn)getDriverFunction("ehci", "read_char");
