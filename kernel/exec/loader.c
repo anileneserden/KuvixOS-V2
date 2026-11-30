@@ -16,6 +16,8 @@
 
 #include <kernel/drivers/pci.h>
 
+#include <lib/shell.h>
+
 #define DEFAULT_LOAD_ADDRESS 0x00800000
 
 // --- ORTAK ELF YAPILARI VE KBI ---
@@ -595,7 +597,7 @@ typedef struct {
 static CmdAPI g_cmd_api;
 
 static void cmd_print_wrapper(const char* str) {
-    if (str) printk("%s", str);
+    if (str) shell_write_output(str);
 }
 
 void load_command_module(const char* filepath, int argc, char** argv) {

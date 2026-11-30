@@ -157,7 +157,7 @@ static void shell_gfx_newline(void) {
     if (g_gfx_cursor_y > (int)fb_get_height() - 18) {
         fb_clear(0x00000000);
         g_gfx_cursor_x = 0;
-        g_gfx_cursor_y = 16;
+        g_gfx_cursor_y = 0;
     }
 }
 
@@ -166,43 +166,64 @@ static void shell_gfx_draw_string(const char* s, uint32_t color) {
 
     char line_buf[256];
     int n = 0;
+    int glyph_count = 0;
+    int idx = 0;
 
-    for (int i = 0; s[i] != '\0'; i++) {
-        char ch = s[i];
-        if (ch == '\r') continue;
+    while (s[idx] != '\0') {
+        int prev_idx = idx;
+        uint32_t cp = shell_utf8_next(s, &idx);
+        if (cp == 0) break;
 
-        if (ch == '\n') {
+        if (cp == '\r') continue;
+
+        if (cp == '\n') {
             if (n > 0) {
                 line_buf[n] = '\0';
                 gfx_draw_text_utf8(g_gfx_cursor_x, g_gfx_cursor_y, color, line_buf);
-                g_gfx_cursor_x += n * 8;
+                g_gfx_cursor_x += glyph_count * 8;
                 n = 0;
+                glyph_count = 0;
             }
             shell_gfx_newline();
             continue;
         }
 
-        if (n < (int)sizeof(line_buf) - 1) {
-            line_buf[n++] = ch;
+        if (g_gfx_cursor_x + (glyph_count + 1) * 8 > (int)fb_get_width()) {
+            if (n > 0) {
+                line_buf[n] = '\0';
+                gfx_draw_text_utf8(g_gfx_cursor_x, g_gfx_cursor_y, color, line_buf);
+                n = 0;
+                glyph_count = 0;
+            }
+            shell_gfx_newline();
+        }
+
+        int byte_len = idx - prev_idx;
+        if (n + byte_len < (int)sizeof(line_buf) - 1) {
+            for (int k = 0; k < byte_len; k++) {
+                line_buf[n++] = s[prev_idx + k];
+            }
+            glyph_count++;
         }
     }
 
     if (n > 0) {
         line_buf[n] = '\0';
         gfx_draw_text_utf8(g_gfx_cursor_x, g_gfx_cursor_y, color, line_buf);
-        g_gfx_cursor_x += n * 8;
+        g_gfx_cursor_x += glyph_count * 8;
     }
 
     fb_present();
 }
 
 static void shell_enable_gfx_fallback(void) {
+    fb_console_set_enabled(false);
     g_ttf_loaded = 0;
     g_use_gfx_fallback = 1;
     g_gfx_cursor_x = 0;
-    g_gfx_cursor_y = 16;
+    g_gfx_cursor_y = 0;
     fb_clear(0x00000000);
-    printk("[SHELL-FONT] session.cfg icinde systemFont bulunamadi veya yuklenemedi; gfx_draw_text_utf8 aktif.\n");
+    fb_present();
 }
 
 // ------------------------------------------------------------
@@ -302,6 +323,10 @@ static void shell_cmd_out(void* u, const char* s) {
     g_dirty = 1;
 }
 
+void shell_write_output(const char* s) {
+    shell_cmd_out(NULL, s);
+}
+
 static void shell_cmd_clear(void* u) {
     (void)u;
     if (g_ttf_loaded) {
@@ -393,8 +418,13 @@ static inline void echo_char(uint8_t c) {
         return;
     }
     if (g_use_gfx_fallback) {
+        if (g_gfx_cursor_x + 8 > (int)fb_get_width()) {
+            shell_gfx_newline();
+        }
         char buf[2] = { (char)c, '\0' };
-        shell_gfx_draw_string(buf, 0x00FFFFFF);
+        gfx_draw_text_utf8(g_gfx_cursor_x, g_gfx_cursor_y, 0x00FFFFFF, buf);
+        g_gfx_cursor_x += 8;
+        fb_present();
         return;
     }
     printk("%c", (unsigned char)c);
@@ -439,7 +469,7 @@ static inline void echo_backspace(void) {
         if (g_gfx_cursor_x >= 8) {
             g_gfx_cursor_x -= 8;
         }
-        for (int y = g_gfx_cursor_y - 4; y < g_gfx_cursor_y + 18; y++) {
+        for (int y = g_gfx_cursor_y; y < g_gfx_cursor_y + 16; y++) {
             for (int x = g_gfx_cursor_x; x < g_gfx_cursor_x + 8; x++) {
                 fb_putpixel(x, y, 0x00000000);
             }
