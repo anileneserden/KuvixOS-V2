@@ -17,6 +17,13 @@
 #include <kernel/drivers/pci.h>
 
 #define DEFAULT_LOAD_ADDRESS 0x00800000
+#define ELF_DEBUG 0
+
+#if ELF_DEBUG
+#define elf_dbg(...) printk(__VA_ARGS__)
+#else
+#define elf_dbg(...) do {} while (0)
+#endif
 
 // --- ORTAK ELF YAPILARI VE KBI ---
 typedef struct {
@@ -184,6 +191,78 @@ static int kernel_read_file(const char* path, char* buffer, uint32_t max_size) {
     return -1;
 }
 
+typedef struct {
+    char*    buf;
+    uint32_t cap;
+    uint32_t pos;
+    int      count;
+} read_dir_ctx_t;
+
+static const char* basename_slash(const char* path) {
+    if (!path) return "";
+    const char* last = path;
+    for (const char* p = path; *p != '\0'; p++) {
+        if (*p == '/') last = p + 1;
+    }
+    return last;
+}
+
+static int read_dir_collect_cb(const char* path, uint32_t size, void* u) {
+    (void)size;
+    read_dir_ctx_t* ctx = (read_dir_ctx_t*)u;
+    if (!ctx || !ctx->buf || ctx->cap == 0 || !path) return 0;
+
+    const char* name = basename_slash(path);
+    if (!name || name[0] == '\0') return 1;
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return 1;
+
+    uint32_t nlen = (uint32_t)strlen(name);
+    /* name + '\n' + '\0' icin yer var mi kontrol et */
+    if (ctx->pos + nlen + 2 > ctx->cap) {
+        return 0;
+    }
+
+    memcpy(ctx->buf + ctx->pos, name, nlen);
+    ctx->pos += nlen;
+    ctx->buf[ctx->pos++] = '\n';
+    ctx->buf[ctx->pos] = '\0';
+    ctx->count++;
+    return 1;
+}
+
+static int kernel_read_dir(const char* path, char* buffer, uint32_t max_size) {
+    if (!buffer || max_size == 0) return -1;
+
+    const char* target = (path && path[0] != '\0') ? path : ".";
+    if (!vfs_is_dir(target)) {
+        buffer[0] = '\0';
+        return -1;
+    }
+
+    buffer[0] = '\0';
+    read_dir_ctx_t ctx = {
+        .buf = buffer,
+        .cap = max_size,
+        .pos = 0,
+        .count = 0
+    };
+
+    if (!vfs_list(target, read_dir_collect_cb, &ctx)) {
+        return -1;
+    }
+
+    return (int)ctx.pos;
+}
+
+static int kernel_get_file_size(const char* path) {
+    if (!path) return -1;
+    vfs_stat_t st;
+    if (vfs_stat(path, &st)) {
+        return (int)st.size;
+    }
+    return -1;
+}
+
 // --- MOUSE WRAPPERS ---
 static void kernel_get_de_mouse(de_mouse_state_t* state) {
     if (!state) return;
@@ -214,19 +293,19 @@ static uint32_t load_elf_or_binary(const char* filepath) {
     uint32_t max_size = 64 * 1024;
     uint8_t* file_buf = (uint8_t*)kmalloc(max_size);
     if (!file_buf) {
-        printk("[ELF] HATA: file_buf icin kmalloc basarisiz\n");
+        elf_dbg("[ELF] HATA: file_buf icin kmalloc basarisiz\n");
         return 0;
     }
 
     memset(file_buf, 0, max_size);
     uint32_t nread = 0;
     if (!vfs_read_all(filepath, file_buf, max_size, &nread) || nread == 0) {
-        printk("[ELF] HATA: dosya okunamadi veya bos: %s (nread=%u)\n", filepath, nread);
+        elf_dbg("[ELF] HATA: dosya okunamadi veya bos: %s (nread=%u)\n", filepath, nread);
         kfree(file_buf);
         return 0;
     }
 
-    printk("[ELF] Dosya okundu: %s, boyut=%u byte\n", filepath, nread);
+    elf_dbg("[ELF] Dosya okundu: %s, boyut=%u byte\n", filepath, nread);
 
     uint32_t entry_point = 0;
 
@@ -237,12 +316,11 @@ static uint32_t load_elf_or_binary(const char* filepath) {
         elf32_ehdr_t* ehdr = (elf32_ehdr_t*)file_buf;
         entry_point = ehdr->e_entry;
 
-        printk("[ELF] 32-bit ELF bulundu: entry=0x%x phoff=%u phnum=%u\n",
-               ehdr->e_entry, ehdr->e_phoff, ehdr->e_phnum);
+        elf_dbg("[ELF] 32-bit ELF bulundu: entry=0x%x phoff=%u phnum=%u\n", ehdr->e_entry, ehdr->e_phoff, ehdr->e_phnum);
 
         if (ehdr->e_phoff == 0 || ehdr->e_phnum == 0 ||
             (uint64_t)ehdr->e_phoff + (uint64_t)ehdr->e_phnum * sizeof(elf32_phdr_t) > nread) {
-            printk("[ELF] HATA: gecersiz program header tablosu\n");
+            elf_dbg("[ELF] HATA: gecersiz program header tablosu\n");
             kfree(file_buf);
             return 0;
         }
@@ -253,14 +331,13 @@ static uint32_t load_elf_or_binary(const char* filepath) {
         for (uint16_t i = 0; i < ehdr->e_phnum; i++) {
             if (phdr[i].p_type == PT_LOAD) {
                 if ((uint64_t)phdr[i].p_offset + (uint64_t)phdr[i].p_filesz > nread) {
-                    printk("[ELF] HATA: segment %u dosya boyutunu asiyor\n", i);
+                    elf_dbg("[ELF] HATA: segment %u dosya boyutunu asiyor\n", i);
                     kfree(file_buf);
                     return 0;
                 }
 
                 void* dest = (void*)(uintptr_t)phdr[i].p_vaddr;
-                printk("[ELF] PT_LOAD[%u]: vaddr=0x%x off=%u filesz=%u memsz=%u\n",
-                       i, phdr[i].p_vaddr, phdr[i].p_offset, phdr[i].p_filesz, phdr[i].p_memsz);
+                elf_dbg("[ELF] PT_LOAD[%u]: vaddr=0x%x off=%u filesz=%u memsz=%u\n", i, phdr[i].p_vaddr, phdr[i].p_offset, phdr[i].p_filesz, phdr[i].p_memsz);
 
                 if (phdr[i].p_filesz > 0) {
                     memcpy(dest, file_buf + phdr[i].p_offset, phdr[i].p_filesz);
@@ -273,19 +350,18 @@ static uint32_t load_elf_or_binary(const char* filepath) {
         }
 
         if (loaded_segments == 0 || entry_point == 0) {
-            printk("[ELF] HATA: yuklenen PT_LOAD yok veya entry=0x%x\n", entry_point);
+            elf_dbg("[ELF] HATA: yuklenen PT_LOAD yok veya entry=0x%x\n", entry_point);
             kfree(file_buf);
             return 0;
         }
     } else {
         entry_point = DEFAULT_LOAD_ADDRESS;
-        printk("[ELF] Raw binary olarak yukleniyor: entry=0x%x boyut=%u\n", entry_point, nread);
+        elf_dbg("[ELF] Raw binary olarak yukleniyor: entry=0x%x boyut=%u\n", entry_point, nread);
         memcpy((void*)(uintptr_t)entry_point, file_buf, nread);
     }
 
     uint8_t* ep = (uint8_t*)(uintptr_t)entry_point;
-    printk("[ELF] entry_point (0x%x) ilk 8 bayt: %x %x %x %x %x %x %x %x\n",
-           entry_point, ep[0], ep[1], ep[2], ep[3], ep[4], ep[5], ep[6], ep[7]);
+    elf_dbg("[ELF] entry_point (0x%x) ilk 8 bayt: %x %x %x %x %x %x %x %x\n", entry_point, ep[0], ep[1], ep[2], ep[3], ep[4], ep[5], ep[6], ep[7]);
 
     kfree(file_buf);
     return entry_point;
@@ -586,6 +662,7 @@ typedef struct {
     void (*print)(const char* str);
     char (*get_key)(void);
     int  (*read_file)(const char* path, char* buffer, uint32_t max_size);
+    int  (*read_dir)(const char* path, char* buffer, uint32_t max_size);
     int  (*write_file)(const char* path, const char* buffer, uint32_t size);
     int  (*get_file_size)(const char* path);
     int  (*get_driver_value)(const char* driver_name, const char* key, char* out_buf, uint32_t max_size);
@@ -611,9 +688,11 @@ void load_command_module(const char* filepath, int argc, char** argv) {
     g_cmd_api.print            = cmd_print_wrapper;
     g_cmd_api.get_key          = kernel_get_key;
     g_cmd_api.read_file        = kernel_read_file;
+    g_cmd_api.read_dir         = kernel_read_dir;
+    g_cmd_api.get_file_size    = kernel_get_file_size;
     g_cmd_api.write_file       = (void*)(uintptr_t)kvxfs_write_all;
     g_cmd_api.get_driver_value = kernel_get_driver_value;
-    g_cmd_api.load_driver      = load_driver_module_named; // ✅ Modprobe desteği bağlandı
+    g_cmd_api.load_driver      = load_driver_module_named;
 
     typedef void (__attribute__((cdecl)) *cmd_entry_t)(int, char**, CmdAPI*);
     cmd_entry_t start_cmd = (cmd_entry_t)(uintptr_t)entry_point;

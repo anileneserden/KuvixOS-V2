@@ -63,6 +63,14 @@ static int glyph8_is_empty(uint8_t ch) {
     return (g[0] | g[1] | g[2] | g[3] | g[4] | g[5] | g[6] | g[7]) == 0;
 }
 
+static int glyph16_is_empty(uint8_t ch) {
+    uint8_t acc = 0;
+    for (int row = 0; row < 16; row++) {
+        acc |= font8x16_basic_row(ch, row);
+    }
+    return acc == 0;
+}
+
 static void draw_char16(int x, int y, uint8_t ch, uint32_t fg, uint32_t bg) {
     for (int row = 0; row < 16; row++) {
         uint8_t line = font8x16_basic_row(ch, row);
