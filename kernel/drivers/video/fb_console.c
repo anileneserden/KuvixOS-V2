@@ -58,9 +58,12 @@ void fb_console_get_cursor(int* out_col, int* out_row) {
     if (out_row) *out_row = (cur_y / CHAR_H);
 }
 
-static int glyph8_is_empty(uint8_t ch) {
-    const uint8_t* g = font8x8_basic[ch];
-    return (g[0] | g[1] | g[2] | g[3] | g[4] | g[5] | g[6] | g[7]) == 0;
+static int glyph16_is_empty(uint8_t ch) {
+    uint8_t acc = 0;
+    for (int row = 0; row < 16; row++) {
+        acc |= font8x16_basic_row(ch, row);
+    }
+    return acc == 0;
 }
 
 static int glyph16_is_empty(uint8_t ch) {
@@ -135,7 +138,7 @@ void fb_console_putc(char c) {
     if (uc < 32) uc = (uint8_t)'?';
 
     // boş glyph ise '?' (space hariç)
-    if (uc != (uint8_t)' ' && glyph8_is_empty(uc)) {
+    if (uc != (uint8_t)' ' && glyph16_is_empty(uc)) {
         uc = (uint8_t)'?';
     }
 

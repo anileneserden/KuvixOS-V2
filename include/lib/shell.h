@@ -11,5 +11,6 @@ void shell_set_cwd(const char* p);
 void shell_tick(void);
 void shell_handle_scancode(uint16_t sc);
 void shell_handle_char(char c);
+void shell_write_output(const char* s);
 
 #endif

@@ -16,7 +16,7 @@ static inline void outc(char c) {
     vga_putc(c);
     serial_putc(c);
 
-    if (gui_mode_enabled) {
+    if (gui_mode_enabled && fb_console_is_enabled()) {
         fb_console_putc(c);
         if (c == '\n')
             fb_console_flush();
