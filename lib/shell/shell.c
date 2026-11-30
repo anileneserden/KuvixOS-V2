@@ -530,12 +530,6 @@ void shell_tick(void) {
 // Input
 // ------------------------------------------------------------
 void shell_handle_scancode(uint16_t ev) {
-    // ✅ Eğer interaktif passwd modundaysak, tuşları doğrudan passwd komutuna yönlendir!
-    if (passwd_is_active()) {
-        passwd_handle_scancode(ev);
-        return;
-    }
-
     char c = (char)(ev & 0xFF);
     if (!c) return;
     shell_handle_char(c);
@@ -618,10 +612,6 @@ void shell_handle_char(char c) {
 
         g_len = 0;
         g_line[0] = 0;
-
-        if (passwd_is_active()) {
-            return;
-        }
 
         if (session_is_logged_in()) {
             shell_print_prompt();

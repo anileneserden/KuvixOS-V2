@@ -41,7 +41,6 @@ SRC_C = \
 	kernel/panic.c \
 	kernel/printk.c \
 	kernel/serial.c \
-	kernel/time.c \
 	kernel/user.c \
 	kernel/vga.c \
 	kernel/arch/x86/gdt.c \
@@ -54,10 +53,7 @@ SRC_C = \
 	kernel/drivers/input/keymaps/trq.c \
 	kernel/drivers/input/keyboard.c \
 	kernel/drivers/input/mouse_ps2.c \
-	kernel/drivers/net/e1000.c \
-	kernel/drivers/net/net.c \
-	kernel/drivers/net/pci.c \
-	kernel/drivers/rtc/rtc.c \
+	kernel/drivers/pci.c \
 	kernel/drivers/video/fb_console.c \
 	kernel/drivers/video/fb.c \
 	kernel/drivers/video/gfx.c \
@@ -87,9 +83,6 @@ SRC_C = \
 	lib/string/string.c \
 	lib/math.c \
 	lib/sha256.c \
-
-COMMAND_SOURCES = $(wildcard kernel/commands/*.c)
-SRC_C += $(COMMAND_SOURCES)
 
 OBJS = $(SRC_S:%.S=$(BUILD)/%.o) \
 	   $(SRC_ASM:%.asm=$(BUILD)/%.o) \

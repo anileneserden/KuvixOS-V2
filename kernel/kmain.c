@@ -14,10 +14,6 @@
 
 #include <kernel/drivers/input/mouse_ps2.h>
 
-#include <kernel/drivers/net/net.h>
-
-#include <kernel/time.h>
-
 #include <kernel/memory/kmalloc.h>
 
 #include <init/init.h>
@@ -234,12 +230,6 @@ void kernel_main(uint32_t magic, multiboot_info_t* mbi) {
     fb_console_init(0x00FFFFFF, 0x00000000);
 
     ps2_mouse_init();
-
-    net_init();
-
-    timer_init(1000);
-    time_set_tz_offset_sec(3 * 3600);
-    time_init_from_rtc();
 
     asm volatile("sti");
 

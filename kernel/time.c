@@ -1,6 +1,6 @@
 #include <kernel/time.h>
 #include <arch/x86/io.h>
-#include <kernel/drivers/rtc/rtc.h>
+#include <stdint.h>
 
 // --- Değişkenler ---
 volatile uint32_t g_ticks_ms = 0;
@@ -9,6 +9,9 @@ static uint32_t g_boot_ticks_ms = 0;
 int g_hour = 0, g_minute = 0, g_second = 0;
 volatile int test_counter = 0;
 static int32_t g_tz_off_sec = 0;
+
+extern void* getDriverFunction(const char* driver_name, const char* function_name);
+typedef int (*rtc_control_fn_t)(const char* command, void* arg, uint32_t arg_size);
 
 void time_set_tz_offset_sec(int32_t off_sec) { g_tz_off_sec = off_sec; }
 int32_t time_get_tz_offset_sec(void) { return g_tz_off_sec; }
@@ -77,6 +80,49 @@ static rtc_datetime_t epoch_to_datetime(uint64_t epoch) {
     return out;
 }
 
+static int parse_2digits(const char* s) {
+    return (s[0] - '0') * 10 + (s[1] - '0');
+}
+
+static int parse_4digits(const char* s) {
+    return (s[0] - '0') * 1000 +
+           (s[1] - '0') * 100  +
+           (s[2] - '0') * 10   +
+           (s[3] - '0');
+}
+
+static int is_digit_char(char c) {
+    return (c >= '0' && c <= '9');
+}
+
+static int parse_formatted_dt(const char* s, rtc_datetime_t* out) {
+    /* Beklenen format: "DD-MM-YYYY HH:MM:SS" */
+    if (!s || !out) return 0;
+
+    int idx[12] = {0, 1, 3, 4, 6, 7, 8, 9, 11, 12, 14, 15};
+    for (int i = 0; i < 12; i++) {
+        if (!is_digit_char(s[idx[i]])) return 0;
+    }
+    if (!is_digit_char(s[17]) || !is_digit_char(s[18])) return 0;
+
+    out->day   = (uint8_t)parse_2digits(s + 0);
+    out->month = (uint8_t)parse_2digits(s + 3);
+    out->year  = (uint16_t)parse_4digits(s + 6);
+    out->hour  = (uint8_t)parse_2digits(s + 11);
+    out->min   = (uint8_t)parse_2digits(s + 14);
+    out->sec   = (uint8_t)parse_2digits(s + 17);
+    return 1;
+}
+
+static void apply_datetime_to_clock(const rtc_datetime_t* t) {
+    if (!t) return;
+    g_boot_epoch = datetime_to_epoch(t);
+    g_hour = (int)t->hour;
+    g_minute = (int)t->min;
+    g_second = (int)t->sec;
+    g_boot_ticks_ms = g_ticks_ms;
+}
+
 // --- Ana Fonksiyonlar ---
 
 void timer_init(uint32_t freq) {
@@ -105,14 +151,28 @@ void timer_handler(void) {
 }
 
 void time_init_from_rtc(void) {
-    rtc_datetime_t t;
-    if (rtc_read_datetime(&t)) {
-        g_boot_epoch = datetime_to_epoch(&t);
-        g_hour = t.hour;
-        g_minute = t.min;
-        g_second = t.sec;
-    }
     g_boot_ticks_ms = g_ticks_ms;
+
+    if (!getDriverFunction) return;
+    rtc_control_fn_t ctrl = (rtc_control_fn_t)(uintptr_t)getDriverFunction("rtc", "control");
+    if (!ctrl) return;
+
+    char buf[24];
+    int rc = ctrl("formatedTime_DD_MM_YYYY_HH_MM_SS", buf, sizeof(buf));
+    if (rc >= 19) {
+        buf[19] = '\0';
+        rtc_datetime_t t;
+        if (parse_formatted_dt(buf, &t)) {
+            apply_datetime_to_clock(&t);
+        }
+    }
+}
+
+void time_init_from_rtc_str(const char* formatted_dt) {
+    rtc_datetime_t t;
+    if (parse_formatted_dt(formatted_dt, &t)) {
+        apply_datetime_to_clock(&t);
+    }
 }
 
 uint64_t time_now_epoch_sec(void) {

@@ -6,10 +6,13 @@
 #include <kernel/drivers/video/fb_console.h>
 #include <kernel/drivers/video/fb.h>
 #include <kernel/drivers/video/gfx.h>
-#include <kernel/drivers/rtc/rtc.h>
 #include <kernel/drivers/input/mouse_ps2.h>
 #include <kernel/fs/kvxfs.h>
 #include <kernel/drivers/video/login_api.h> // Çekirdekteki LoginAPI tanımı için
+#include <stdint.h>
+
+extern void* getDriverFunction(const char* driver_name, const char* function_name);
+typedef int (*rtc_control_fn_t)(const char* command, void* arg, uint32_t arg_size);
 
 typedef struct {
     uint8_t  e_ident[16];
@@ -103,17 +106,27 @@ static char kernel_get_key(void) {
 
 static void kernel_get_time(char* buffer) {
     if (!buffer) return;
-    rtc_datetime_t dt;
-    if (rtc_read_datetime(&dt)) {
-        buffer[0] = (dt.hour / 10) + '0'; buffer[1] = (dt.hour % 10) + '0';
-        buffer[2] = ':';
-        buffer[3] = (dt.min / 10) + '0';  buffer[4] = (dt.min % 10) + '0';
-        buffer[5] = ':';
-        buffer[6] = (dt.sec / 10) + '0';  buffer[7] = (dt.sec % 10) + '0';
-        buffer[8] = '\0';
-    } else {
-        strcpy(buffer, "00:00:00");
+
+    rtc_control_fn_t ctrl = (rtc_control_fn_t)(uintptr_t)getDriverFunction("rtc", "control");
+    if (ctrl) {
+        char dt_buf[24];
+        /* RTC modulu "DD-MM-YYYY HH:MM:SS" (19 karakter) dondurur */
+        int rc = ctrl("formatedTime_DD_MM_YYYY_HH_MM_SS", dt_buf, sizeof(dt_buf));
+        if (rc >= 19) {
+            buffer[0] = dt_buf[11];
+            buffer[1] = dt_buf[12];
+            buffer[2] = ':';
+            buffer[3] = dt_buf[14];
+            buffer[4] = dt_buf[15];
+            buffer[5] = ':';
+            buffer[6] = dt_buf[17];
+            buffer[7] = dt_buf[18];
+            buffer[8] = '\0';
+            return;
+        }
     }
+
+    strcpy(buffer, "00:00:00");
 }
 
 static void kernel_log(const char* msg) {

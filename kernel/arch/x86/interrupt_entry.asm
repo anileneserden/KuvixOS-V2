@@ -1,5 +1,4 @@
 [BITS 32]
-extern timer_handler
 extern mouse_handler
 
 global timer_handler_asm
@@ -9,17 +8,10 @@ global dummy_handler_asm
 
 ; --- GÜVENLİ KESME GİRİŞİ (TIMER) ---
 timer_handler_asm:
-    pushad          
-    
-    mov ax, 0x10    
-    mov ds, ax
-    mov es, ax
-    mov fs, ax
-    mov gs, ax
-
-    call timer_handler
-
-    popad           
+    push eax
+    mov al, 0x20
+    out 0x20, al
+    pop eax
     iretd
 
 ; --- GÜVENLİ KESME GİRİŞİ (KEYBOARD - PS/2 DEVRE DIŞI) ---
