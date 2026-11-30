@@ -11,6 +11,8 @@ ISO    = iso
 KERNEL = $(BUILD)/kernel.elf
 IMAGE  = KuvixOS.iso
 
+DISK_IMG = /home/anil/KuvixOS-V2/main/disk.img
+
 CFLAGS  = -m32 -ffreestanding -O2 -Wall -Wextra \
           -fno-pie -fno-stack-protector -fno-builtin \
           -mno-sse -mno-sse2 -mno-mmx -mno-80387 -msoft-float \
