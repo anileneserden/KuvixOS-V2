@@ -1,4 +1,5 @@
 #include <kernel/exec/loader.h>
+#include <kernel/exec/cmd_api.h>
 
 #include <kernel/drivers/video/de_api.h>
 #include <kernel/drivers/video/login_api.h>
@@ -191,6 +192,25 @@ static int kernel_read_file(const char* path, char* buffer, uint32_t max_size) {
         return (int)nread;
     }
     return -1;
+}
+
+static int kernel_get_cwd(char* buffer, uint32_t max_size) {
+    if (!buffer || max_size == 0) return -1;
+
+    const char* cwd = vfs_get_cwd();
+    if (!cwd || cwd[0] == '\0') {
+        buffer[0] = '\0';
+        return -1;
+    }
+
+    size_t len = strlen(cwd);
+    if (len >= max_size) {
+        len = max_size - 1;
+    }
+
+    memcpy(buffer, cwd, len);
+    buffer[len] = '\0';
+    return (int)len;
 }
 
 typedef struct {
@@ -659,18 +679,6 @@ void load_driver_module(const char* filepath) {
     load_driver_module_named("unknown", filepath);
 }
 
-// --- 3. KOMUT YÜKLEYİCİ VE API (CLI) ---
-typedef struct {
-    void (*print)(const char* str);
-    char (*get_key)(void);
-    int  (*read_file)(const char* path, char* buffer, uint32_t max_size);
-    int  (*read_dir)(const char* path, char* buffer, uint32_t max_size);
-    int  (*write_file)(const char* path, const char* buffer, uint32_t size);
-    int  (*get_file_size)(const char* path);
-    int  (*get_driver_value)(const char* driver_name, const char* key, char* out_buf, uint32_t max_size);
-    int  (*load_driver)(const char* name, const char* filepath);
-} CmdAPI;
-
 static CmdAPI g_cmd_api;
 
 static void cmd_print_wrapper(const char* str) {
@@ -695,6 +703,7 @@ void load_command_module(const char* filepath, int argc, char** argv) {
     g_cmd_api.write_file       = (void*)(uintptr_t)kvxfs_write_all;
     g_cmd_api.get_driver_value = kernel_get_driver_value;
     g_cmd_api.load_driver      = load_driver_module_named;
+    g_cmd_api.get_cwd          = kernel_get_cwd;
 
     typedef void (__attribute__((cdecl)) *cmd_entry_t)(int, char**, CmdAPI*);
     cmd_entry_t start_cmd = (cmd_entry_t)(uintptr_t)entry_point;
