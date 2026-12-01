@@ -536,17 +536,16 @@ int kvxfs_rename(const char* old_path, const char* new_path) {
 
     for (int i = 0; i < KVX_MAX_FILES; i++) {
         if (g_meta.ent[i].used && strcmp(g_meta.ent[i].path, old_path) == 0) {
-            
             char final_new_path[64] = {0};
             strncpy(final_new_path, new_path, 63);
-            
+
             size_t n_len = strlen(final_new_path);
-            
+
             if ((n_len > 0 && final_new_path[n_len - 1] == '/') || kvxfs_is_dir(final_new_path)) {
                 if (final_new_path[n_len - 1] != '/') {
                     strcat(final_new_path, "/");
                 }
-                
+
                 const char* slash = strrchr(old_path, '/');
                 if (slash) {
                     strcat(final_new_path, slash + 1);
@@ -557,8 +556,8 @@ int kvxfs_rename(const char* old_path, const char* new_path) {
 
             strncpy(g_meta.ent[i].path, final_new_path, 63);
             g_meta.ent[i].path[63] = '\0';
-            
-            return 1;
+
+            return meta_write();
         }
     }
     return 0;

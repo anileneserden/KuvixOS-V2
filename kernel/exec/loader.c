@@ -213,6 +213,15 @@ static int kernel_get_cwd(char* buffer, uint32_t max_size) {
     return (int)len;
 }
 
+static int kernel_set_cwd(const char* path) {
+    if (!path || path[0] == '\0') return -1;
+    if (strcmp(path, "..") == 0) {
+        vfs_cd_parent();
+        return 0;
+    }
+    return vfs_set_cwd(path) ? 0 : -1;
+}
+
 typedef struct {
     char*    buf;
     uint32_t cap;
@@ -255,8 +264,14 @@ static int read_dir_collect_cb(const char* path, uint32_t size, void* u) {
 static int kernel_read_dir(const char* path, char* buffer, uint32_t max_size) {
     if (!buffer || max_size == 0) return -1;
 
-    const char* target = (path && path[0] != '\0') ? path : ".";
-    if (!vfs_is_dir(target)) {
+    char resolved[VFS_PATH_MAX];
+    const char* input = (path && path[0] != '\0') ? path : ".";
+    if (!vfs_resolve_path(input, resolved, sizeof(resolved))) {
+        buffer[0] = '\0';
+        return -1;
+    }
+
+    if (!vfs_is_dir(resolved)) {
         buffer[0] = '\0';
         return -1;
     }
@@ -269,7 +284,7 @@ static int kernel_read_dir(const char* path, char* buffer, uint32_t max_size) {
         .count = 0
     };
 
-    if (!vfs_list(target, read_dir_collect_cb, &ctx)) {
+    if (!vfs_list(resolved, read_dir_collect_cb, &ctx)) {
         return -1;
     }
 
@@ -704,6 +719,7 @@ void load_command_module(const char* filepath, int argc, char** argv) {
     g_cmd_api.get_driver_value = kernel_get_driver_value;
     g_cmd_api.load_driver      = load_driver_module_named;
     g_cmd_api.get_cwd          = kernel_get_cwd;
+    g_cmd_api.set_cwd          = kernel_set_cwd;
 
     typedef void (__attribute__((cdecl)) *cmd_entry_t)(int, char**, CmdAPI*);
     cmd_entry_t start_cmd = (cmd_entry_t)(uintptr_t)entry_point;

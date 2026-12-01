@@ -14,6 +14,7 @@ typedef struct {
     int  (*get_driver_value)(const char* driver_name, const char* key, char* out_buf, uint32_t max_size);
     int  (*load_driver)(const char* name, const char* filepath);
     int  (*get_cwd)(char* buffer, uint32_t max_size);
+    int  (*set_cwd)(const char* path);
 } CmdAPI;
 
 #endif

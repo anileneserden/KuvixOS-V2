@@ -95,10 +95,23 @@ static void shell_ttf_newline(void) {
         fb_clear(0x00000000);
         g_ttf_cursor_x = SHELL_TTF_LEFT_X;
         g_ttf_baseline_y = SHELL_TTF_TOP_Y;
+        return;
+    }
+
+    for (int y = g_ttf_baseline_y - 20; y < g_ttf_baseline_y + 8; y++) {
+        for (int x = 0; x < (int)fb_get_width(); x++) {
+            fb_putpixel(x, y, 0x00000000);
+        }
     }
 }
 
 static int shell_ttf_draw_glyph(uint32_t cp, int pen_x, int baseline_y, uint32_t color) {
+    for (int y = baseline_y - 20; y < baseline_y + 8; y++) {
+        for (int x = pen_x; x < pen_x + SHELL_TTF_CELL_W; x++) {
+            fb_putpixel(x, y, 0x00000000);
+        }
+    }
+
     if (cp == ' ') {
         return SHELL_TTF_CELL_W;
     }
