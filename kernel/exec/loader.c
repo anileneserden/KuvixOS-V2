@@ -1,22 +1,23 @@
 #include <kernel/exec/loader.h>
+#include <kernel/exec/kdf.h>
 #include <kernel/exec/cmd_api.h>
 
 #include <kernel/drivers/video/de_api.h>
 #include <kernel/drivers/video/login_api.h>
 #include <kernel/drivers/video/fb_console.h>
 #include <kernel/drivers/video/fb.h>
-#include <kernel/fs/vfs.h>
-#include <kernel/memory/kmalloc.h>
-#include <lib/string.h>
-#include <kernel/printk.h>
 #include <kernel/drivers/video/gfx.h>
 #include <kernel/drivers/input/mouse_ps2.h>
 #include <kernel/drivers/input/keyboard.h>
-#include <kernel/fs/kvxfs.h>
-#include <arch/x86/io.h>
 
+#include <kernel/fs/vfs.h>
+#include <kernel/fs/kvxfs.h>
+#include <kernel/memory/kmalloc.h>
+#include <kernel/printk.h>
+#include <arch/x86/io.h>
 #include <kernel/drivers/pci.h>
 
+#include <lib/string.h>
 #include <lib/shell.h>
 
 #define DEFAULT_LOAD_ADDRESS 0x00800000
@@ -658,6 +659,7 @@ int load_driver_module_named(const char* name, const char* filepath) {
     kapi.pci_read32 = pci_read32;
     kapi.pci_write32 = pci_write32;
     kapi.dma_alloc = kapi_dma_alloc;
+    kapi.getDriverFunction = getDriverFunction;
 
     static KDF_Operations driver_ops;
     memset(&driver_ops, 0, sizeof(KDF_Operations));
