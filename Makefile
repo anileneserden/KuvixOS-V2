@@ -99,7 +99,7 @@ $(BUILD)/%.o: %.c
 
 $(BUILD)/%.o: %.S
 	@mkdir -p $(dir $@)
-	$(AS) $(NASMFLAGS) $< -o $@
+	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/%.o: %.asm
 	@mkdir -p $(dir $@)
