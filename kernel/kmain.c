@@ -260,8 +260,12 @@ void kernel_main(uint32_t magic, multiboot_info_t* mbi) {
     while (1) {
         if (ehci_read_char) {
             char ch = 0;
-            if (ehci_read_char(&ch, 1) > 0 && ch != 0) {
-                session_handle_char(ch);
+            int rc = ehci_read_char(&ch, 1);
+            if (rc > 0) {
+                printk("[KMAIN] rc=%d ch=0x%x ('%c') logged=%d\n", rc, (unsigned char)ch, ch ? ch : '?', session_is_logged_in());
+                if (ch != 0) {
+                    session_handle_char(ch);
+                }
             }
         }
 

@@ -20,10 +20,6 @@
 #define SHELL_TTF_LEFT_X  4
 #define SHELL_TTF_TOP_Y   20
 
-// ✅ Dışarıdan passwd modülünün durumunu ve tuş işleyicisini çağırabilmek için:
-extern int passwd_is_active(void);
-extern int passwd_handle_scancode(uint16_t scancode);
-
 // ✅ Dışarıdan harici komut yükleyicimizi çağırabilmek için:
 extern void load_command_module(const char* filepath, int argc, char** argv);
 
@@ -580,7 +576,7 @@ void shell_handle_scancode(uint16_t ev) {
 
 void shell_handle_char(char c) {
     if (!c) return;
-
+    
     if (c == '\n' || c == '\r') {
         g_line[g_len] = 0;
         echo_newline();
