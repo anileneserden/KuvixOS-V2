@@ -694,6 +694,83 @@ void load_driver_module(const char* filepath) {
     load_driver_module_named("unknown", filepath);
 }
 
+static void trim_line_endings(char* s) {
+    if (!s) return;
+    uint32_t len = 0;
+    while (s[len] != '\0') len++;
+    while (len > 0 && (s[len - 1] == '\n' || s[len - 1] == '\r' || s[len - 1] == ' ' || s[len - 1] == '\t')) {
+        s[len - 1] = '\0';
+        len--;
+    }
+}
+
+static char* trim_leading(char* s) {
+    while (*s == ' ' || *s == '\t') s++;
+    return s;
+}
+
+void load_autostart_drivers(const char* cfg_path) {
+    if (!cfg_path) return;
+
+    vfs_stat_t st;
+    if (!vfs_stat(cfg_path, &st) || st.size == 0) {
+        printk("[AUTOSTART] '%s' bulunamadi veya bos.\n", cfg_path);
+        return;
+    }
+
+    char* buf = (char*)kmalloc(st.size + 2);
+    if (!buf) {
+        printk("[AUTOSTART] '%s' icin bellek ayrilamadi.\n", cfg_path);
+        return;
+    }
+
+    uint32_t bytes_read = 0;
+    if (!vfs_read_all(cfg_path, buf, st.size + 1, &bytes_read) || bytes_read == 0) {
+        printk("[AUTOSTART] '%s' okunamadi.\n", cfg_path);
+        kfree(buf);
+        return;
+    }
+    buf[bytes_read] = '\0';
+
+    char* line = buf;
+    while (*line != '\0') {
+        char* next_line = line;
+        while (*next_line != '\0' && *next_line != '\n') {
+            next_line++;
+        }
+        if (*next_line == '\n') {
+            *next_line = '\0';
+            next_line++;
+        }
+
+        trim_line_endings(line);
+        char* entry = trim_leading(line);
+
+        if (*entry != '\0' && *entry != '#') {
+            char* eq = entry;
+            while (*eq != '\0' && *eq != '=') {
+                eq++;
+            }
+
+            if (*eq == '=') {
+                *eq = '\0';
+                char* drv_name = trim_leading(entry);
+                char* drv_path = trim_leading(eq + 1);
+                trim_line_endings(drv_name);
+                trim_line_endings(drv_path);
+
+                if (*drv_name != '\0' && *drv_path != '\0') {
+                    load_driver_module_named(drv_name, drv_path);
+                }
+            }
+        }
+
+        line = next_line;
+    }
+
+    kfree(buf);
+}
+
 static CmdAPI g_cmd_api;
 
 static void cmd_print_wrapper(const char* str) {

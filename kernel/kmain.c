@@ -244,9 +244,7 @@ void kernel_main(uint32_t magic, multiboot_info_t* mbi) {
 
     test_vfs_disk_access();
 
-    load_driver_module_named("rtc", "/sys/drivers/rtc");
-    load_driver_module_named("ehci", "/sys/drivers/ehci");
-    load_driver_module_named("rtl8192eu", "/sys/drivers/rtl8192eu");
+    load_autostart_drivers("/sys/configs/autostart/driver.cfg");
 
     driver_read_fn ehci_read_char = (driver_read_fn)getDriverFunction("ehci", "read_char");
 
