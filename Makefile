@@ -13,6 +13,7 @@ IMAGE  = KuvixOS.iso
 
 AIO_IMG        = /home/anil/KuvixOS-V2/main/disk-aio.img
 DISK_IMG       = /home/anil/KuvixOS-V2/main/disk.img
+USB_IMG       := /home/anil/KuvixOS-V2/main/disk-usb.img
 KMS_MNT        = /home/anil/KuvixOS-V2/mountPoint
 LEGACY_KMS_MNT = /home/anil/KuvixFSMountSystem/mnt
 BOOT_MNT       ?= /tmp/verify_p1
@@ -98,7 +99,7 @@ $(BUILD)/%.o: %.c
 
 $(BUILD)/%.o: %.S
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(AS) $(NASMFLAGS) $< -o $@
 
 $(BUILD)/%.o: %.asm
 	@mkdir -p $(dir $@)
@@ -154,7 +155,7 @@ run: iso
 
 	qemu-system-i386 -cdrom $(IMAGE) \
 		-drive file=$(DISK_IMG),format=raw,index=0,media=disk \
-		-drive if=none,id=usbstick,file=/home/anil/KuvixOS-V2/main/disk-usb.img,format=raw \
+		-drive if=none,id=usbstick,file=$(USB_IMG),format=raw \
 		-device usb-ehci,id=ehci \
 		-device usb-storage,drive=usbstick,bus=ehci.0 \
 		-device usb-kbd,bus=ehci.0 \
@@ -181,11 +182,15 @@ run-aio: $(KERNEL)
 		echo "❌ HATA: $(AIO_IMG) bulunamadı!"; \
 		exit 1; \
 	fi
+	@if [ ! -f "$(USB_IMG)" ]; then \
+		echo "❌ HATA: $(USB_IMG) bulunamadı!"; \
+		exit 1; \
+	fi
 	@chmod 666 "$(AIO_IMG)"
 
 	qemu-system-i386 \
 		-drive file=$(AIO_IMG),format=raw,index=0,media=disk \
-		-drive if=none,id=usbstick,file=/tmp/usb_test.img,format=raw \
+		-drive if=none,id=usbstick,file=$(USB_IMG),format=raw \
 		-device usb-ehci,id=ehci \
 		-device usb-storage,drive=usbstick,bus=ehci.0 \
 		-device usb-kbd,bus=ehci.0 \
