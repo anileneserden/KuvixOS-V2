@@ -54,29 +54,41 @@ static void mem_zero(void* p, uint32_t n) {
     for (uint32_t i = 0; i < n; i++) b[i] = 0;
 }
 
-static uint32_t kvxfs_detect_p2_lba(void) {
+static uint32_t kvxfs_detect_kvxfs_lba(void) {
     uint8_t mbr[512];
     mem_zero(mbr, sizeof(mbr));
     if (!block_read(0, 1, mbr)) return 0;
     if (mbr[510] != 0x55 || mbr[511] != 0xAA) return 0;
 
-    /* MBR 3. partition entry (sda3): 0x1BE + 32 = 0x1DE; start LBA offset +8 */
-    uint32_t p3_start =
-        (uint32_t)mbr[0x1DE + 8] |
-        ((uint32_t)mbr[0x1DE + 9] << 8) |
-        ((uint32_t)mbr[0x1DE + 10] << 16) |
-        ((uint32_t)mbr[0x1DE + 11] << 24);
+    for (int p = 0; p < 4; p++) {
+        uint32_t off = 0x1BEu + (uint32_t)p * 16u;
+        uint8_t type = mbr[off + 4];
+        if (type == 0) continue;
 
-    if (p3_start == 0 || p3_start >= 600000000u) return 0;
-    return p3_start;
+        uint32_t part_lba =
+            (uint32_t)mbr[off + 8] |
+            ((uint32_t)mbr[off + 9] << 8) |
+            ((uint32_t)mbr[off + 10] << 16) |
+            ((uint32_t)mbr[off + 11] << 24);
+        if (part_lba == 0) continue;
+
+        uint8_t meta_sec[512];
+        mem_zero(meta_sec, sizeof(meta_sec));
+        if (block_read((uint64_t)part_lba + KVX_META_LBA, 1, meta_sec)) {
+            if (strncmp((const char*)meta_sec, KVX_MAGIC, 6) == 0) {
+                return part_lba;
+            }
+        }
+    }
+    return 0;
 }
 
 static void kvxfs_refresh_part_lba(void) {
-    uint32_t p2 = kvxfs_detect_p2_lba();
-    if (p2 > 0) {
-        if (g_kvx_part_lba != p2) {
-            g_kvx_part_lba = p2;
-            printk("KVXFS: MBR p2 baslangic LBA = %u\n", g_kvx_part_lba);
+    uint32_t found_lba = kvxfs_detect_kvxfs_lba();
+    if (found_lba > 0) {
+        if (g_kvx_part_lba != found_lba) {
+            g_kvx_part_lba = found_lba;
+            printk("KVXFS: KVXFS1 bolumu bulundu, baslangic LBA = %u\n", g_kvx_part_lba);
         }
     } else {
         g_kvx_part_lba = 0;
@@ -394,15 +406,34 @@ int kvxfs_read_all(const char* path, uint8_t* out, uint32_t cap, uint32_t* out_s
 }
 
 int kvxfs_read_at(const char* path, void* out, uint32_t offset, uint32_t n, uint32_t* out_nread) {
-    if (!path || !out) return 0;
+    if (!path || !out || !out_nread) return 0;
     if (!kvxfs_init()) return 0;
-    
+
     char clean[64];
     kvxfs_trim_path(path, clean, 64);
     int idx = find_ent(clean);
-    if (idx < 0) return 0;
+    if (idx < 0 || g_meta.ent[idx].size == KVX_DIR_SIZE) return 0;
 
-    uint32_t file_size = g_meta.ent[idx].size;
+    kvx_ent_t* ent = &g_meta.ent[idx];
+    user_session_t* session = session_get_current();
+    uint32_t current_uid = session ? session->uid : 0;
+
+    int allowed = 0;
+    if (current_uid == 0) {
+        allowed = 1;
+    } else if (strncmp(clean, "/etc/", 5) == 0) {
+        allowed = 1;
+    } else if (ent->owner_uid == current_uid) {
+        allowed = 1;
+    } else if (ent->permissions & 0x0004) {
+        allowed = 1;
+    }
+
+    if (!allowed) {
+        return 0;
+    }
+
+    uint32_t file_size = ent->size;
     if (offset >= file_size) {
         *out_nread = 0;
         return 1;
@@ -411,16 +442,26 @@ int kvxfs_read_at(const char* path, void* out, uint32_t offset, uint32_t n, uint
     uint32_t can_read = file_size - offset;
     if (n > can_read) n = can_read;
 
-    uint32_t start_lba = g_meta.ent[idx].start_lba;
+    uint32_t start_lba = ent->start_lba;
+    uint8_t* dst = (uint8_t*)out;
     uint8_t sec[512];
-    
-    uint32_t sector_idx = offset / 512;
-    uint32_t offset_in_sector = offset % 512;
-    
-    kvxfs_dev_read(start_lba + sector_idx, 1, sec);
-    memcpy(out, sec + offset_in_sector, n);
+    uint32_t done = 0;
 
-    *out_nread = n;
+    while (done < n) {
+        uint32_t cur_off = offset + done;
+        uint32_t sector_idx = cur_off / 512u;
+        uint32_t off_in_sec = cur_off % 512u;
+        uint32_t chunk = 512u - off_in_sec;
+        if (chunk > (n - done)) chunk = n - done;
+
+        if (!kvxfs_dev_read(start_lba + sector_idx, 1, sec)) {
+            return 0;
+        }
+        memcpy(dst + done, sec + off_in_sec, chunk);
+        done += chunk;
+    }
+
+    *out_nread = done;
     return 1;
 }
 

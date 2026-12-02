@@ -20,6 +20,9 @@
 #define ATA_CMD_IDENTIFY      0xEC
 #define ATA_CMD_CACHE_FLUSH   0xE7
 
+#define ATA_CMD_READ_SECTORS_EXT  0x24
+#define ATA_CMD_WRITE_SECTORS_EXT 0x34
+
 #define ATA_SR_BSY  0x80
 #define ATA_SR_DRDY 0x40
 #define ATA_SR_DRQ  0x08
@@ -65,6 +68,61 @@ static void ata_fix_string(char* str, int len) {
         str[i + 1] = tmp;
     }
     for (int i = len - 1; i >= 0 && str[i] == ' '; i--) str[i] = '\0';
+}
+
+static int ata_pio_read_disk_lba48(ata_disk_t* disk, uint64_t lba, void* out) {
+    if (!disk) return 0;
+    uint16_t base = disk->base;
+    if (!ata_wait_not_busy(base)) return 0;
+
+    outb(base + ATA_REG_HDDEVSEL, (disk->drive == 0xA0) ? 0x40 : 0x50);
+    ata_io_delay(base);
+
+    outb(base + ATA_REG_SECCOUNT, 0);
+    outb(base + ATA_REG_LBA0, (uint8_t)(lba >> 24));
+    outb(base + ATA_REG_LBA1, (uint8_t)(lba >> 32));
+    outb(base + ATA_REG_LBA2, (uint8_t)(lba >> 40));
+
+    outb(base + ATA_REG_SECCOUNT, 1);
+    outb(base + ATA_REG_LBA0, (uint8_t)lba);
+    outb(base + ATA_REG_LBA1, (uint8_t)(lba >> 8));
+    outb(base + ATA_REG_LBA2, (uint8_t)(lba >> 16));
+
+    outb(base + ATA_REG_COMMAND, ATA_CMD_READ_SECTORS_EXT);
+    if (!ata_wait_drq(base)) return 0;
+
+    uint16_t* dst = (uint16_t*)out;
+    for (int i = 0; i < 256; i++) *dst++ = inw(base + ATA_REG_DATA);
+    return 1;
+}
+
+static int ata_pio_write_disk_lba48(ata_disk_t* disk, uint64_t lba, const void* in) {
+    if (!disk) return 0;
+    uint16_t base = disk->base;
+    if (!ata_wait_not_busy(base)) return 0;
+
+    outb(base + ATA_REG_HDDEVSEL, (disk->drive == 0xA0) ? 0x40 : 0x50);
+    ata_io_delay(base);
+
+    outb(base + ATA_REG_SECCOUNT, 0);
+    outb(base + ATA_REG_LBA0, (uint8_t)(lba >> 24));
+    outb(base + ATA_REG_LBA1, (uint8_t)(lba >> 32));
+    outb(base + ATA_REG_LBA2, (uint8_t)(lba >> 40));
+
+    outb(base + ATA_REG_SECCOUNT, 1);
+    outb(base + ATA_REG_LBA0, (uint8_t)lba);
+    outb(base + ATA_REG_LBA1, (uint8_t)(lba >> 8));
+    outb(base + ATA_REG_LBA2, (uint8_t)(lba >> 16));
+
+    outb(base + ATA_REG_COMMAND, ATA_CMD_WRITE_SECTORS_EXT);
+    if (!ata_wait_drq(base)) return 0;
+
+    const uint16_t* src = (const uint16_t*)in;
+    for (int i = 0; i < 256; i++) outw(base + ATA_REG_DATA, src[i]);
+
+    outb(base + ATA_REG_COMMAND, ATA_CMD_CACHE_FLUSH);
+    ata_io_delay(base);
+    return ata_wait_not_busy(base);
 }
 
 /* --- Alt Seviye Okuma/Yazma --- */
@@ -128,8 +186,11 @@ static int ata_dev_read(blockdev_t* dev, uint64_t lba, uint32_t count, void* buf
 
     uint8_t* p = (uint8_t*)buffer;
     for (uint32_t i = 0; i < count; i++) {
-        if (!ata_pio_read_disk(g_root_disk, (uint32_t)lba + i, p + (i * 512)))
-            return 0;
+        uint64_t cur_lba = lba + i;
+        int ok = (cur_lba > 0x0FFFFFFFULL)
+            ? ata_pio_read_disk_lba48(g_root_disk, cur_lba, p + (i * 512))
+            : ata_pio_read_disk(g_root_disk, (uint32_t)cur_lba, p + (i * 512));
+        if (!ok) return 0;
     }
     return 1;
 }
@@ -140,8 +201,11 @@ static int ata_dev_write(blockdev_t* dev, uint64_t lba, uint32_t count, const vo
 
     const uint8_t* p = (const uint8_t*)buffer;
     for (uint32_t i = 0; i < count; i++) {
-        if (!ata_pio_write_disk(g_root_disk, (uint32_t)lba + i, p + (i * 512)))
-            return 0;
+        uint64_t cur_lba = lba + i;
+        int ok = (cur_lba > 0x0FFFFFFFULL)
+            ? ata_pio_write_disk_lba48(g_root_disk, cur_lba, p + (i * 512))
+            : ata_pio_write_disk(g_root_disk, (uint32_t)cur_lba, p + (i * 512));
+        if (!ok) return 0;
     }
     return 1;
 }
