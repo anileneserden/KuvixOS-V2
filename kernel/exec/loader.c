@@ -301,11 +301,24 @@ static int kernel_get_file_size(const char* path) {
 }
 
 // --- MOUSE WRAPPERS ---
+static int kernel_get_usb_mouse_state(int32_t state[3]) {
+    typedef int (*driver_control_fn_t)(const char* command, void* arg, uint32_t arg_size);
+    driver_control_fn_t control = (driver_control_fn_t)(uintptr_t)getDriverFunction("ehci", "control");
+    if (!control) return -1;
+    return control("usb_mouse_state", state, sizeof(int32_t) * 3u);
+}
+
 static void kernel_get_de_mouse(de_mouse_state_t* state) {
     if (!state) return;
     extern void ps2_mouse_poll(void); 
     ps2_mouse_poll();
     ps2_mouse_update();
+    int32_t usb_mouse_state[3];
+    if (kernel_get_usb_mouse_state(usb_mouse_state) == 0) {
+        mouse_x = usb_mouse_state[0];
+        mouse_y = usb_mouse_state[1];
+        g_mouse_buttons = (uint8_t)usb_mouse_state[2];
+    }
     state->x = mouse_x; state->y = mouse_y;
     state->left_button   = (g_mouse_buttons & 0x01) ? 1 : 0;
     state->right_button  = (g_mouse_buttons & 0x02) ? 1 : 0;
@@ -317,6 +330,12 @@ static void kernel_get_login_mouse(login_mouse_state_t* state) {
     extern void ps2_mouse_poll(void); 
     ps2_mouse_poll();
     ps2_mouse_update();
+    int32_t usb_mouse_state[3];
+    if (kernel_get_usb_mouse_state(usb_mouse_state) == 0) {
+        mouse_x = usb_mouse_state[0];
+        mouse_y = usb_mouse_state[1];
+        g_mouse_buttons = (uint8_t)usb_mouse_state[2];
+    }
     state->x = mouse_x; state->y = mouse_y;
     state->left_button   = (g_mouse_buttons & 0x01) ? 1 : 0;
     state->right_button  = (g_mouse_buttons & 0x02) ? 1 : 0;
