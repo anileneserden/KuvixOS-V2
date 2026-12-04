@@ -4,6 +4,7 @@
 
 #include <kernel/serial.h>
 #include <kernel/printk.h>
+#include <kernel/time.h>
 
 #include <arch/x86/gdt.h>
 #include <arch/x86/idt.h>
@@ -211,6 +212,7 @@ void kernel_main(uint32_t magic, multiboot_info_t* mbi) {
 
     gdt_init();
     idt_init();
+    timer_init(1000u);
 
     uintptr_t heap_base = align_up((uintptr_t)&_end, 0x1000);
     uint32_t heap_size = 32u * 1024u * 1024u;
@@ -245,6 +247,7 @@ void kernel_main(uint32_t magic, multiboot_info_t* mbi) {
     test_vfs_disk_access();
 
     load_autostart_drivers("/sys/configs/autostart/driver.cfg");
+    time_init_from_rtc();
 
     driver_read_fn ehci_read_char = (driver_read_fn)getDriverFunction("ehci", "read_char");
 

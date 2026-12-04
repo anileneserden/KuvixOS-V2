@@ -2,6 +2,15 @@
 #include <arch/x86/io.h>
 #include <stdint.h>
 
+typedef struct {
+    uint16_t year;
+    uint8_t month;
+    uint8_t day;
+    uint8_t hour;
+    uint8_t min;
+    uint8_t sec;
+} rtc_datetime_t;
+
 // --- Değişkenler ---
 volatile uint32_t g_ticks_ms = 0;
 uint64_t g_boot_epoch = 0;
@@ -153,7 +162,6 @@ void timer_handler(void) {
 void time_init_from_rtc(void) {
     g_boot_ticks_ms = g_ticks_ms;
 
-    if (!getDriverFunction) return;
     rtc_control_fn_t ctrl = (rtc_control_fn_t)(uintptr_t)getDriverFunction("rtc", "control");
     if (!ctrl) return;
 
