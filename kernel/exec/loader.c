@@ -790,6 +790,84 @@ void load_autostart_drivers(const char* cfg_path) {
     kfree(buf);
 }
 
+void load_autostart_desktop(const char* cfg_path) {
+    if (!cfg_path) return;
+
+    vfs_stat_t st;
+    if (!vfs_stat(cfg_path, &st) || st.size == 0) {
+        printk("[AUTOSTART-DE] '%s' bulunamadi veya bos.\n", cfg_path);
+        return;
+    }
+
+    char* buf = (char*)kmalloc(st.size + 2);
+    if (!buf) {
+        printk("[AUTOSTART-DE] '%s' icin bellek ayrilamadi.\n", cfg_path);
+        return;
+    }
+
+    uint32_t bytes_read = 0;
+    if (!vfs_read_all(cfg_path, buf, st.size + 1, &bytes_read) || bytes_read == 0) {
+        printk("[AUTOSTART-DE] '%s' okunamadi.\n", cfg_path);
+        kfree(buf);
+        return;
+    }
+    buf[bytes_read] = '\0';
+
+    char desktop_path[128];
+    desktop_path[0] = '\0';
+
+    char* line = buf;
+    while (*line != '\0') {
+        char* next_line = line;
+        while (*next_line != '\0' && *next_line != '\n') {
+            next_line++;
+        }
+        if (*next_line == '\n') {
+            *next_line = '\0';
+            next_line++;
+        }
+
+        trim_line_endings(line);
+        char* entry = trim_leading(line);
+
+        if (*entry != '\0' && *entry != '#') {
+            char* eq = entry;
+            while (*eq != '\0' && *eq != '=') {
+                eq++;
+            }
+
+            if (*eq == '=') {
+                *eq = '\0';
+                char* key = trim_leading(entry);
+                char* val = trim_leading(eq + 1);
+                trim_line_endings(key);
+                trim_line_endings(val);
+
+                if (strcmp(key, "desktopScreen") == 0 && *val != '\0') {
+                    size_t len = strlen(val);
+                    if (len >= sizeof(desktop_path)) {
+                        len = sizeof(desktop_path) - 1;
+                    }
+                    memcpy(desktop_path, val, len);
+                    desktop_path[len] = '\0';
+                    break;
+                }
+            }
+        }
+
+        line = next_line;
+    }
+
+    kfree(buf);
+
+    if (desktop_path[0] == '\0') {
+        printk("[AUTOSTART-DE] '%s' icinde desktopScreen tanimli degil.\n", cfg_path);
+        return;
+    }
+
+    load_desktop_module(desktop_path);
+}
+
 static CmdAPI g_cmd_api;
 
 static void cmd_print_wrapper(const char* str) {

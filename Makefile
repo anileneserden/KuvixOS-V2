@@ -160,7 +160,7 @@ run: iso
 		-device usb-ehci,id=ehci \
 		-device usb-storage,drive=usbstick,bus=ehci.0 \
 		-device usb-kbd,bus=ehci.0 \
-		-device usb-tablet,bus=ehci.0 \
+		-device usb-mouse,bus=ehci.0 \
 		-boot d \
 		-vga std \
 		-display sdl,gl=on \

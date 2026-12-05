@@ -259,6 +259,7 @@ void kernel_main(uint32_t magic, multiboot_info_t* mbi) {
     os_init();
 
     session_init();
+    load_autostart_desktop("/sys/configs/autostart/session.cfg");
 
     while (1) {
         if (ehci_read_char) {
