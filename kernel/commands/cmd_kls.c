@@ -6,7 +6,6 @@
 #include <kernel/drivers/video/fb_console.h>
 #include <kernel/drivers/video/fb.h>
 #include <kernel/drivers/video/gfx.h>
-#include <kernel/drivers/input/mouse_ps2.h>
 #include <kernel/fs/kvxfs.h>
 #include <kernel/drivers/video/login_api.h> // Çekirdekteki LoginAPI tanımı için
 #include <stdint.h>
@@ -78,28 +77,6 @@ static void kernel_draw_text(int x, int y, const char* text, uint32_t color) {
     gfx_draw_text_utf8(x, y, color, text);
 }
 
-static void kernel_get_mouse(login_mouse_state_t* state) {
-    if (!state) return;
-
-    extern void ps2_mouse_poll(void); 
-    ps2_mouse_poll();
-    ps2_mouse_update();
-
-    int max_w = (int)fb_get_width();
-    int max_h = (int)fb_get_height();
-
-    if (mouse_x < 0) mouse_x = 0;
-    if (mouse_y < 0) mouse_y = 0;
-    if (mouse_x >= max_w) mouse_x = max_w - 1;
-    if (mouse_y >= max_h) mouse_y = max_h - 1;
-
-    state->x = mouse_x;
-    state->y = mouse_y;
-    state->left_button   = (g_mouse_buttons & 0x01) ? 1 : 0;
-    state->right_button  = (g_mouse_buttons & 0x02) ? 1 : 0;
-    state->middle_button = (g_mouse_buttons & 0x04) ? 1 : 0;
-}
-
 static char kernel_get_key(void) {
     return 0;
 }
@@ -137,7 +114,7 @@ static int kernel_render_kbi(int target_x, int target_y, const char* filepath) {
     if (!filepath) return 0;
 
     // 10 MB güvenli dinamik alan (1920x1080 ARGB görsel için)
-    uint32_t max_size = 10 * 1024 * 1024; 
+    uint32_t max_size = 10 * 1024 * 1024;
     uint8_t* file_buf = (uint8_t*)kmalloc(max_size);
     if (!file_buf) return 0;
 
@@ -147,7 +124,7 @@ static int kernel_render_kbi(int target_x, int target_y, const char* filepath) {
         return 0;
     }
 
-    if (file_buf[0] != 'K' || file_buf[1] != 'B' || 
+    if (file_buf[0] != 'K' || file_buf[1] != 'B' ||
         file_buf[2] != 'I' || file_buf[3] != '1') {
         kfree(file_buf);
         return 0;
@@ -155,7 +132,7 @@ static int kernel_render_kbi(int target_x, int target_y, const char* filepath) {
 
     uint16_t width = *(uint16_t*)&file_buf[4];
     uint16_t height = *(uint16_t*)&file_buf[6];
-    
+
     KBIPixel* pixels = (KBIPixel*)&file_buf[10];
 
     int max_w = fb_get_width();
@@ -229,8 +206,8 @@ void cmd_kls(int argc, char** argv) {
 
     printk("[KLS TEST] Okunan bayt: %d\n", nread);
 
-    if (nread < sizeof(elf32_ehdr_t) || 
-        file_buf[0] != 0x7F || file_buf[1] != 'E' || 
+    if (nread < sizeof(elf32_ehdr_t) ||
+        file_buf[0] != 0x7F || file_buf[1] != 'E' ||
         file_buf[2] != 'L' || file_buf[3] != 'F') {
         printk("[KLS TEST HATA] Gecersiz ELF formati!\n");
         kfree(file_buf);
@@ -243,13 +220,13 @@ void cmd_kls(int argc, char** argv) {
 
     elf32_phdr_t* phdr = (elf32_phdr_t*)(file_buf + ehdr->e_phoff);
     printk("[KLS TEST] Program Header Sayisi: %d\n", ehdr->e_phnum);
-    
+
     for (uint16_t i = 0; i < ehdr->e_phnum; i++) {
         if (phdr[i].p_type == PT_LOAD) {
             void* dest = (void*)(uintptr_t)phdr[i].p_vaddr;
-            printk("[KLS TEST] Segment %d yukleniyor -> vaddr: 0x%x, filesz: %d, memsz: %d\n", 
+            printk("[KLS TEST] Segment %d yukleniyor -> vaddr: 0x%x, filesz: %d, memsz: %d\n",
                    i, phdr[i].p_vaddr, phdr[i].p_filesz, phdr[i].p_memsz);
-                   
+
             if (phdr[i].p_filesz > 0) {
                 memcpy(dest, file_buf + phdr[i].p_offset, phdr[i].p_filesz);
             }
@@ -272,7 +249,6 @@ void cmd_kls(int argc, char** argv) {
     kls_api.draw_text       = kernel_draw_text;
     kls_api.clear_screen    = fb_clear;
     kls_api.update_display  = fb_present;
-    kls_api.get_mouse       = kernel_get_mouse;
     kls_api.get_key         = kernel_get_key;
     kls_api.get_time        = kernel_get_time;
     kls_api.log             = kernel_log;
