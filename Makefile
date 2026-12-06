@@ -50,11 +50,6 @@ SRC_C = \
 	kernel/block/block.c \
 	kernel/block/blockdev.c \
 	kernel/debug/debug_kbd.c \
-	kernel/drivers/input/keymaps/layout.c \
-	kernel/drivers/input/keymaps/us.c \
-	kernel/drivers/input/keymaps/trq.c \
-	kernel/drivers/input/keyboard.c \
-	kernel/drivers/input/mouse_ps2.c \
 	kernel/drivers/pci.c \
 	kernel/drivers/video/fb_console.c \
 	kernel/drivers/video/fb.c \

@@ -13,8 +13,6 @@
 #include <kernel/drivers/video/gfx.h>
 #include <kernel/drivers/video/fb_console.h>
 
-#include <kernel/drivers/input/mouse_ps2.h>
-
 #include <kernel/memory/kmalloc.h>
 
 #include <init/init.h>
@@ -230,8 +228,6 @@ void kernel_main(uint32_t magic, multiboot_info_t* mbi) {
 
     gfx_init();
     fb_console_init(0x00FFFFFF, 0x00000000);
-
-    ps2_mouse_init();
 
     asm volatile("sti");
 

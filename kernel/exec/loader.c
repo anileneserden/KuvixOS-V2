@@ -10,8 +10,6 @@
 #include <lib/string.h>
 #include <kernel/printk.h>
 #include <kernel/drivers/video/gfx.h>
-#include <kernel/drivers/input/mouse_ps2.h>
-#include <kernel/drivers/input/keyboard.h>
 #include <kernel/fs/kvxfs.h>
 #include <arch/x86/io.h>
 
@@ -300,48 +298,6 @@ static int kernel_get_file_size(const char* path) {
     return -1;
 }
 
-// --- MOUSE WRAPPERS ---
-static int kernel_get_usb_mouse_state(int32_t state[3]) {
-    typedef int (*driver_control_fn_t)(const char* command, void* arg, uint32_t arg_size);
-    driver_control_fn_t control = (driver_control_fn_t)(uintptr_t)getDriverFunction("ehci", "control");
-    if (!control) return -1;
-    return control("usb_mouse_state", state, sizeof(int32_t) * 3u);
-}
-
-static void kernel_get_de_mouse(de_mouse_state_t* state) {
-    if (!state) return;
-    extern void ps2_mouse_poll(void); 
-    ps2_mouse_poll();
-    ps2_mouse_update();
-    int32_t usb_mouse_state[3];
-    if (kernel_get_usb_mouse_state(usb_mouse_state) == 0) {
-        mouse_x = usb_mouse_state[0];
-        mouse_y = usb_mouse_state[1];
-        g_mouse_buttons = (uint8_t)usb_mouse_state[2];
-    }
-    state->x = mouse_x; state->y = mouse_y;
-    state->left_button   = (g_mouse_buttons & 0x01) ? 1 : 0;
-    state->right_button  = (g_mouse_buttons & 0x02) ? 1 : 0;
-    state->middle_button = (g_mouse_buttons & 0x04) ? 1 : 0;
-}
-
-static void kernel_get_login_mouse(login_mouse_state_t* state) {
-    if (!state) return;
-    extern void ps2_mouse_poll(void); 
-    ps2_mouse_poll();
-    ps2_mouse_update();
-    int32_t usb_mouse_state[3];
-    if (kernel_get_usb_mouse_state(usb_mouse_state) == 0) {
-        mouse_x = usb_mouse_state[0];
-        mouse_y = usb_mouse_state[1];
-        g_mouse_buttons = (uint8_t)usb_mouse_state[2];
-    }
-    state->x = mouse_x; state->y = mouse_y;
-    state->left_button   = (g_mouse_buttons & 0x01) ? 1 : 0;
-    state->right_button  = (g_mouse_buttons & 0x02) ? 1 : 0;
-    state->middle_button = (g_mouse_buttons & 0x04) ? 1 : 0;
-}
-
 // --- ORTAK ELF OKUYUCU YARDIMCISI ---
 static uint32_t load_elf_or_binary(const char* filepath) {
     if (!filepath) return 0;
@@ -488,7 +444,6 @@ void load_desktop_module(const char* filepath) {
     g_de_api.draw_text         = kernel_draw_text;
     g_de_api.clear_screen      = fb_clear;
     g_de_api.update_display    = fb_present;
-    g_de_api.get_mouse         = kernel_get_de_mouse;
     g_de_api.get_key           = kernel_get_key;
     g_de_api.get_time          = kernel_get_time;
     g_de_api.log               = kernel_log;
@@ -537,7 +492,6 @@ void load_login_module(const char* filepath) {
     g_login_api.draw_text      = kernel_draw_text;
     g_login_api.clear_screen   = fb_clear;
     g_login_api.update_display = fb_present;
-    g_login_api.get_mouse      = kernel_get_login_mouse;
     g_login_api.get_key        = kernel_get_key;
     g_login_api.get_time       = kernel_get_time;
     g_login_api.log            = kernel_log;
