@@ -97,6 +97,7 @@ int __eqsf2(float a, float b) {
 }
 int __nesf2(float a, float b) { return (__eqsf2(a, b) != 0) ? 1 : 0; }
 
+#if 0
 float __floatsisf(int32_t a) {
     if (a == 0) return 0.0f;
     uint32_t sign = 0;
@@ -313,4 +314,31 @@ double __adddf3(double a, double b) {
 double __subdf3(double a, double b) {
     uint64_t ub = d2u(b) ^ 0x8000000000000000ULL;
     return __adddf3(a, u2d(ub));
+}
+#endif
+
+#include <stdbool.h>
+
+int ttf_is_initialized(void) {
+    return 0;
+}
+
+bool ttf_init_from_memory(uint8_t* font_buffer, size_t buffer_size, float pixel_height) {
+    (void)font_buffer;
+    (void)buffer_size;
+    (void)pixel_height;
+    return false;
+}
+
+unsigned char* ttf_get_code_bitmap(uint32_t codepoint, int* w, int* h, int* xoff, int* yoff) {
+    (void)codepoint;
+    if (w) *w = 0;
+    if (h) *h = 0;
+    if (xoff) *xoff = 0;
+    if (yoff) *yoff = 0;
+    return NULL;
+}
+
+void ttf_free_bitmap(unsigned char* bitmap) {
+    (void)bitmap;
 }

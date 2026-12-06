@@ -10,35 +10,41 @@ struct gdt_entry {
     uint8_t  base_high;
 } __attribute__((packed));
 
-// GDT Pointer Yapısı (İşlemciye verilecek olan)
+// 64-bit GDT Pointer Yapısı (2 byte limit + 8 byte base)
 struct gdt_ptr {
     uint16_t limit;
-    uint32_t base;
+    uint64_t base;
 } __attribute__((packed));
 
 struct gdt_entry gdt[3];
 struct gdt_ptr gp;
 
-// GDT'yi işlemciye yüklemek için basit bir fonksiyon
-void gdt_init() {
-    gp.limit = (sizeof(struct gdt_entry) * 3) - 1;
-    gp.base  = (uint32_t)&gdt;
+void gdt_init(void) {
+    gp.limit = (uint16_t)(sizeof(struct gdt_entry) * 3) - 1;
+    gp.base  = (uint64_t)(uintptr_t)&gdt;
 
-    // 1. Null
+    // 1. Null (0x00)
     gdt[0] = (struct gdt_entry){0, 0, 0, 0, 0, 0};
-    // 2. Code (0x08)
-    gdt[1] = (struct gdt_entry){0xFFFF, 0, 0, 0x9A, 0xCF, 0};
-    // 3. Data (0x10)
-    gdt[2] = (struct gdt_entry){0xFFFF, 0, 0, 0x92, 0xCF, 0};
+    // 2. 64-bit Code Segment (0x08): Present + Ring 0 + Code/Exec/Read, L=1 (granularity 0x20)
+    gdt[1] = (struct gdt_entry){0x0000, 0, 0, 0x9A, 0x20, 0};
+    // 3. 64-bit Data Segment (0x10): Present + Ring 0 + Data/Read/Write
+    gdt[2] = (struct gdt_entry){0x0000, 0, 0, 0x92, 0x00, 0};
 
     asm volatile(
-        "lgdt %0\n\t"              // GDT'yi yükle
-        "mov $0x10, %%ax\n\t"      // 0x10: Data Segment indeksi
+        "lgdt %0\n\t"
+        "mov $0x10, %%ax\n\t"
         "mov %%ax, %%ds\n\t"
         "mov %%ax, %%es\n\t"
+        "mov %%ax, %%fs\n\t"
+        "mov %%ax, %%gs\n\t"
         "mov %%ax, %%ss\n\t"
-        "ljmp $0x08, $.next\n\t"   // 0x08: Code Segment'e Far Jump (CS'yi günceller)
+        "pushq $0x08\n\t"
+        "leaq .next(%%rip), %%rax\n\t"
+        "pushq %%rax\n\t"
+        "lretq\n\t"
         ".next:\n\t"
-        : : "m"(gp) : "eax"
+        :
+        : "m"(gp)
+        : "rax", "memory"
     );
 }

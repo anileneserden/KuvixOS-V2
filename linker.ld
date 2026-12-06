@@ -1,3 +1,5 @@
+OUTPUT_FORMAT("elf64-x86-64")
+OUTPUT_ARCH(i386:x86-64)
 ENTRY(_start)
 
 SECTIONS
@@ -16,7 +18,7 @@ SECTIONS
     }
 
     /* TEK VE TEMİZ KOMUT BÖLÜMÜ */
-    .cmd_section : ALIGN(4)
+    .cmd_section : ALIGN(8)
     {
         _cmd_start = .;
         KEEP(*(.cmd_section))

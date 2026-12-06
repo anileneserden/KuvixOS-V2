@@ -1,5 +1,5 @@
 # ==========================
-#  KuvixOS-V2 Makefile
+#  KuvixOS-V2 Makefile (x86_64)
 # ==========================
 
 CC = gcc
@@ -18,20 +18,21 @@ KMS_MNT        = /home/anil/KuvixOS-V2/mountPoint
 LEGACY_KMS_MNT = /home/anil/KuvixFSMountSystem/mnt
 BOOT_MNT       ?= /tmp/verify_p1
 
-CFLAGS  = -m32 -ffreestanding -O2 -Wall -Wextra \
+CFLAGS  = -m64 -ffreestanding -O2 -Wall -Wextra \
           -fno-pie -fno-stack-protector -fno-builtin \
+          -mno-red-zone -mcmodel=kernel \
           -mno-sse -mno-sse2 -mno-mmx -mno-80387 -msoft-float \
           -nostdlib -nostartfiles \
           -Iinclude -DTIMEZONE_OFFSET=3
 
-ASFLAGS   = -m32
-NASMFLAGS = -f elf32
+ASFLAGS   = -m64
+NASMFLAGS = -f elf64
 
-LDFLAGS = -m32 -T linker.ld -nostdlib -ffreestanding -fno-pie \
-	      -Wl,-z,noexecstack -Wl,--no-warn-rwx-segments \
+LDFLAGS = -m64 -T linker.ld -nostdlib -ffreestanding -fno-pie -no-pie \
+	      -Wl,-no-pie -Wl,-z,noexecstack -Wl,--no-warn-rwx-segments \
 	      -Wl,--no-gc-sections
 
-LIBGCC := $(shell $(CC) $(CFLAGS) -m32 -print-libgcc-file-name)
+LIBGCC := $(shell $(CC) $(CFLAGS) -print-libgcc-file-name)
 
 # --- Kaynak Dosyalar ---
 SRC_S = boot/boot.S
@@ -54,7 +55,6 @@ SRC_C = \
 	kernel/drivers/video/fb_console.c \
 	kernel/drivers/video/fb.c \
 	kernel/drivers/video/gfx.c \
-	kernel/drivers/video/ttf.c \
 	kernel/drivers/video/font/font8x8_basic.c \
 	kernel/drivers/video/font/font8x16_basic.c \
 	kernel/drivers/ata_pio.c \
@@ -120,7 +120,7 @@ iso: $(KERNEL)
 	@echo 'menuentry "KuvixOS V2" {' >> $(ISO)/boot/grub/grub.cfg
 	@echo '  set gfxmode=1920x1080x32,1280x720x32,auto' >> $(ISO)/boot/grub/grub.cfg
 	@echo '  set gfxpayload=keep' >> $(ISO)/boot/grub/grub.cfg
-	@echo '  multiboot /boot/kernel.elf' >> $(ISO)/boot/grub/grub.cfg
+	@echo '  multiboot2 /boot/kernel.elf' >> $(ISO)/boot/grub/grub.cfg
 	@echo '  boot' >> $(ISO)/boot/grub/grub.cfg
 	@echo '}' >> $(ISO)/boot/grub/grub.cfg
 	grub2-mkrescue -o $(IMAGE) $(ISO)
@@ -149,7 +149,7 @@ run: iso
 		chmod 666 "$(DISK_IMG)"; \
 	fi
 
-	qemu-system-i386 -cdrom $(IMAGE) \
+	qemu-system-x86_64 -cdrom $(IMAGE) \
 		-drive file=$(DISK_IMG),format=raw,index=0,media=disk \
 		-drive if=none,id=usbstick,file=$(USB_IMG),format=raw \
 		-device usb-ehci,id=ehci \
@@ -184,7 +184,7 @@ run-aio: $(KERNEL)
 	fi
 	@chmod 666 "$(AIO_IMG)"
 
-	qemu-system-i386 \
+	qemu-system-x86_64 \
 		-drive file=$(AIO_IMG),format=raw,index=0,media=disk \
 		-drive if=none,id=usbstick,file=$(USB_IMG),format=raw \
 		-device usb-ehci,id=ehci \

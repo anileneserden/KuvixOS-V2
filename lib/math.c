@@ -19,6 +19,7 @@ int math_cos(int angle) {
 
 // --- Float Matematik Köprüleri (stb_truetype / ttf.c için) ---
 
+#if 0
 float sqrt(float x) {
     if (x <= 0.0f) return 0.0f;
     float root = x / 2.0f;
@@ -61,3 +62,4 @@ float fmod(float x, float y) {
     int trunc_q = (int)(x / y);
     return x - ((float)trunc_q * y);
 }
+#endif

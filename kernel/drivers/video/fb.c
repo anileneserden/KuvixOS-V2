@@ -4,7 +4,7 @@
 #include <kernel/printk.h>
 #include <stdint.h>
 
-static uint32_t* fb_addr = 0;        // Donanım LFB (linear framebuffer)
+static volatile uint32_t* fb_addr = 0;
 static uint32_t* fb_backbuffer = 0;  // Packed backbuffer (width*height)
 
 static uint32_t FB_WIDTH  = 0;
@@ -13,8 +13,8 @@ static uint32_t FB_HEIGHT = 0;
 static uint32_t FB_PITCH_BYTES  = 0; // bytes per scanline
 static uint32_t FB_PITCH_PIXELS = 0; // pixels per scanline (pitch/4 for 32bpp)
 
-void fb_init(uint32_t lfb_addr, uint32_t width, uint32_t height, uint32_t pitch_bytes) {
-    fb_addr = (uint32_t*)lfb_addr;
+void fb_init(uintptr_t lfb_addr, uint32_t width, uint32_t height, uint32_t pitch_bytes) {
+    fb_addr = (volatile uint32_t*)lfb_addr;
 
     FB_WIDTH = width;
     FB_HEIGHT = height;
@@ -36,7 +36,7 @@ void fb_init(uint32_t lfb_addr, uint32_t width, uint32_t height, uint32_t pitch_
     fb_present();
 
     printk("FB INIT: addr=%x backbuf=%x w=%d h=%d pitchB=%d pitchP=%d\n",
-           (uint32_t)fb_addr, (uint32_t)fb_backbuffer, FB_WIDTH, FB_HEIGHT,
+           (uintptr_t)fb_addr, (uintptr_t)fb_backbuffer, FB_WIDTH, FB_HEIGHT,
            FB_PITCH_BYTES, FB_PITCH_PIXELS);
 }
 
@@ -71,7 +71,7 @@ void fb_present(void) {
 
     // Donanım framebuffer pitch'i packed olmayabilir -> satır satır kopyala
     for (uint32_t y = 0; y < FB_HEIGHT; y++) {
-        uint32_t* dst = fb_addr + y * FB_PITCH_PIXELS;
+        volatile uint32_t* dst = fb_addr + y * FB_PITCH_PIXELS;
         uint32_t* src = fb_backbuffer + y * FB_WIDTH;
         memcpy(dst, src, FB_WIDTH * sizeof(uint32_t));
     }
@@ -89,7 +89,7 @@ void fb_present_rect(int x, int y, int w, int h) {
     if (w <= 0 || h <= 0) return;
 
     for (int yy = 0; yy < h; yy++) {
-        uint32_t* dst = fb_addr + (uint32_t)(y + yy) * FB_PITCH_PIXELS + (uint32_t)x;
+        volatile uint32_t* dst = fb_addr + (uint32_t)(y + yy) * FB_PITCH_PIXELS + (uint32_t)x;
         uint32_t* src = fb_backbuffer + (uint32_t)(y + yy) * FB_WIDTH + (uint32_t)x;
         memcpy(dst, src, (uint32_t)w * sizeof(uint32_t));
     }

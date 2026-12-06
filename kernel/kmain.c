@@ -51,34 +51,76 @@ static inline uintptr_t align_up(uintptr_t x, uintptr_t a) {
 // ------------------------------------------------------------
 // Framebuffer init (multiboot1)
 // ------------------------------------------------------------
+struct mb2_tag {
+    uint32_t type;
+    uint32_t size;
+} __attribute__((packed));
+
+struct mb2_tag_fb {
+    uint32_t type;
+    uint32_t size;
+    uint64_t framebuffer_addr;
+    uint32_t framebuffer_pitch;
+    uint32_t framebuffer_width;
+    uint32_t framebuffer_height;
+    uint8_t  framebuffer_bpp;
+    uint8_t  framebuffer_type;
+    uint8_t  reserved;
+} __attribute__((packed));
+
 static void init_framebuffer(uint32_t magic, multiboot_info_t* mbi) {
-    uint32_t addr  = 0;
+    uintptr_t addr = 0;
     uint32_t w     = 0;
     uint32_t h     = 0;
     uint32_t pitch = 0;
     uint32_t bpp   = 32;
-    (void)bpp;
+    int found_fb   = 0;
 
-    if (magic == 0x2BADB002 && mbi && (mbi->flags & (1 << 12))) {
-        addr  = (uint32_t)mbi->framebuffer_addr;
-        w     = (uint32_t)mbi->framebuffer_width;
-        h     = (uint32_t)mbi->framebuffer_height;
-        pitch = (uint32_t)mbi->framebuffer_pitch;
-        bpp   = (uint32_t)mbi->framebuffer_bpp;
+    if (magic == 0x36D76289 && mbi) {
+        const uint8_t* base = (const uint8_t*)(uintptr_t)mbi;
+        uint32_t total_size = *(const uint32_t*)base;
+        const uint8_t* tag_ptr = base + 8;
+        const uint8_t* end_ptr = base + total_size;
+
+        while (tag_ptr + sizeof(struct mb2_tag) <= end_ptr) {
+            const struct mb2_tag* tag = (const struct mb2_tag*)tag_ptr;
+            if (tag->type == 0 || tag->size < sizeof(struct mb2_tag)) {
+                break;
+            }
+            if (tag->type == 8 && tag->size >= sizeof(struct mb2_tag_fb)) {
+                const struct mb2_tag_fb* fb = (const struct mb2_tag_fb*)tag;
+                addr  = (uintptr_t)fb->framebuffer_addr;
+                w     = fb->framebuffer_width;
+                h     = fb->framebuffer_height;
+                pitch = fb->framebuffer_pitch;
+                bpp   = fb->framebuffer_bpp;
+                found_fb = 1;
+                break;
+            }
+            uint32_t aligned_size = (tag->size + 7u) & ~7u;
+            tag_ptr += aligned_size;
+        }
+    } else if (magic == 0x2BADB002 && mbi && (mbi->flags & (1 << 12))) {
+        addr  = (uintptr_t)mbi->framebuffer_addr;
+        w     = mbi->framebuffer_width;
+        h     = mbi->framebuffer_height;
+        pitch = mbi->framebuffer_pitch;
+        bpp   = mbi->framebuffer_bpp;
+        found_fb = (addr != 0 && w != 0 && h != 0);
     }
 
-    // Fallback (QEMU/Bochs gibi)
-    if (!addr || !w || !h) {
-        addr  = 0xFD000000;
+    if (!found_fb || !addr || !w || !h) {
+        addr  = 0xFD000000ULL;
         w     = 1024;
         h     = 768;
         pitch = w * 4;
         bpp   = 32;
     }
 
-    if (pitch == 0) pitch = w * 4;
+    if (pitch == 0) pitch = w * (bpp / 8);
 
-    printk("MBI flags=0x%x\n", mbi ? mbi->flags : 0);
+    printk("MB2 FB found=%d addr=0x%x w=%u h=%u pitch=%u bpp=%u\n",
+           found_fb, (uint32_t)addr, w, h, pitch, bpp);
 
     fb_init(addr, w, h, pitch);
 }
@@ -242,7 +284,7 @@ void kernel_main(uint32_t magic, multiboot_info_t* mbi) {
 
     test_vfs_disk_access();
 
-    load_autostart_drivers("/sys/configs/autostart/driver.cfg");
+    //load_autostart_drivers("/sys/configs/autostart/driver.cfg");
     time_init_from_rtc();
 
     driver_read_fn ehci_read_char = (driver_read_fn)getDriverFunction("ehci", "read_char");
