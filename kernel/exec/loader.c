@@ -18,6 +18,7 @@
 #include <lib/shell.h>
 
 #define DEFAULT_LOAD_ADDRESS 0x00800000
+#define MAX_ELF_FILE_SIZE    (16U * 1024U * 1024U)
 #define ELF_DEBUG 0
 
 #if ELF_DEBUG
@@ -27,6 +28,16 @@
 #endif
 
 // --- ORTAK ELF YAPILARI VE KBI ---
+#define EI_CLASS    4
+#define ELFCLASS32  1
+#define ELFCLASS64  2
+
+#define ET_EXEC     2
+#define ET_DYN      3
+
+#define EM_386      3
+#define EM_X86_64   62
+
 typedef struct {
     uint8_t  e_ident[16];
     uint16_t e_type;
@@ -54,6 +65,34 @@ typedef struct {
     uint32_t p_flags;
     uint32_t p_align;
 } __attribute__((packed)) elf32_phdr_t;
+
+typedef struct {
+    uint8_t  e_ident[16];
+    uint16_t e_type;
+    uint16_t e_machine;
+    uint32_t e_version;
+    uint64_t e_entry;
+    uint64_t e_phoff;
+    uint64_t e_shoff;
+    uint32_t e_flags;
+    uint16_t e_ehsize;
+    uint16_t e_phentsize;
+    uint16_t e_phnum;
+    uint16_t e_shentsize;
+    uint16_t e_shnum;
+    uint16_t e_shstrndx;
+} __attribute__((packed)) elf64_ehdr_t;
+
+typedef struct {
+    uint32_t p_type;
+    uint32_t p_flags;
+    uint64_t p_offset;
+    uint64_t p_vaddr;
+    uint64_t p_paddr;
+    uint64_t p_filesz;
+    uint64_t p_memsz;
+    uint64_t p_align;
+} __attribute__((packed)) elf64_phdr_t;
 
 #define PT_LOAD 1
 
@@ -298,21 +337,28 @@ static int kernel_get_file_size(const char* path) {
     return -1;
 }
 
-// --- ORTAK ELF OKUYUCU YARDIMCISI ---
+// --- ORTAK ELF OKUYUCU YARDIMCISI (ELF32 + ELF64 AYRIMI) ---
 static uint32_t load_elf_or_binary(const char* filepath) {
     if (!filepath) return 0;
 
-    uint32_t max_size = 64 * 1024;
-    uint8_t* file_buf = (uint8_t*)kmalloc(max_size);
-    if (!file_buf) {
-        elf_dbg("[ELF] HATA: file_buf icin kmalloc basarisiz\n");
+    vfs_stat_t st;
+    if (!vfs_stat(filepath, &st) || st.size == 0 || st.size > MAX_ELF_FILE_SIZE) {
+        printk("[ELF] HATA: gecersiz veya desteklenmeyen dosya boyutu: %s (size=%u)\n",
+               filepath, (unsigned int)st.size);
         return 0;
     }
 
-    memset(file_buf, 0, max_size);
+    uint32_t alloc_size = (uint32_t)st.size;
+    uint8_t* file_buf = (uint8_t*)kmalloc(alloc_size + 1);
+    if (!file_buf) {
+        printk("[ELF] HATA: %u bayt icin kmalloc basarisiz\n", alloc_size);
+        return 0;
+    }
+
+    memset(file_buf, 0, alloc_size + 1);
     uint32_t nread = 0;
-    if (!vfs_read_all(filepath, file_buf, max_size, &nread) || nread == 0) {
-        elf_dbg("[ELF] HATA: dosya okunamadi veya bos: %s (nread=%u)\n", filepath, nread);
+    if (!vfs_read_all(filepath, file_buf, alloc_size, &nread) || nread == 0) {
+        printk("[ELF] HATA: dosya okunamadi veya bos: %s (nread=%u)\n", filepath, nread);
         kfree(file_buf);
         return 0;
     }
@@ -321,48 +367,101 @@ static uint32_t load_elf_or_binary(const char* filepath) {
 
     uint32_t entry_point = 0;
 
-    if (nread >= sizeof(elf32_ehdr_t) &&
+    if (nread >= 16 &&
         file_buf[0] == 0x7F && file_buf[1] == 'E' &&
         file_buf[2] == 'L' && file_buf[3] == 'F') {
 
-        elf32_ehdr_t* ehdr = (elf32_ehdr_t*)file_buf;
-        entry_point = ehdr->e_entry;
+        uint8_t elf_class = file_buf[EI_CLASS];
 
-        elf_dbg("[ELF] 32-bit ELF bulundu: entry=0x%x phoff=%u phnum=%u\n", ehdr->e_entry, ehdr->e_phoff, ehdr->e_phnum);
+        if (elf_class == ELFCLASS32) {
+            if (nread < sizeof(elf32_ehdr_t)) {
+                printk("[ELF32] HATA: ELF32 basligi eksik\n");
+                kfree(file_buf);
+                return 0;
+            }
 
-        if (ehdr->e_phoff == 0 || ehdr->e_phnum == 0 ||
-            (uint64_t)ehdr->e_phoff + (uint64_t)ehdr->e_phnum * sizeof(elf32_phdr_t) > nread) {
-            elf_dbg("[ELF] HATA: gecersiz program header tablosu\n");
+            elf32_ehdr_t* ehdr = (elf32_ehdr_t*)file_buf;
+            entry_point = ehdr->e_entry;
+
+            elf_dbg("[ELF32] Bulundu: type=%u machine=%u entry=0x%x phoff=%u phnum=%u\n",
+                    ehdr->e_type, ehdr->e_machine, ehdr->e_entry, ehdr->e_phoff, ehdr->e_phnum);
+
+            if (ehdr->e_machine != EM_386) {
+                printk("[ELF32] HATA: desteklenmeyen mimari (e_machine=%u)\n", ehdr->e_machine);
+                kfree(file_buf);
+                return 0;
+            }
+
+            if (ehdr->e_type != ET_EXEC && ehdr->e_type != ET_DYN) {
+                printk("[ELF32] HATA: desteklenmeyen ELF turu (e_type=%u)\n", ehdr->e_type);
+                kfree(file_buf);
+                return 0;
+            }
+
+            if (ehdr->e_phoff == 0 || ehdr->e_phnum == 0 ||
+                (uint64_t)ehdr->e_phoff + (uint64_t)ehdr->e_phnum * sizeof(elf32_phdr_t) > nread) {
+                printk("[ELF32] HATA: gecersiz program header tablosu\n");
+                kfree(file_buf);
+                return 0;
+            }
+
+            elf32_phdr_t* phdr = (elf32_phdr_t*)(file_buf + ehdr->e_phoff);
+            int loaded_segments = 0;
+
+            for (uint16_t i = 0; i < ehdr->e_phnum; i++) {
+                if (phdr[i].p_type == PT_LOAD) {
+                    if ((uint64_t)phdr[i].p_offset + (uint64_t)phdr[i].p_filesz > nread) {
+                        printk("[ELF32] HATA: segment %u dosya boyutunu asiyor\n", i);
+                        kfree(file_buf);
+                        return 0;
+                    }
+
+                    if (phdr[i].p_memsz < phdr[i].p_filesz) {
+                        printk("[ELF32] HATA: segment %u memsz < filesz\n", i);
+                        kfree(file_buf);
+                        return 0;
+                    }
+
+                    void* dest = (void*)(uintptr_t)phdr[i].p_vaddr;
+                    elf_dbg("[ELF32] PT_LOAD[%u]: vaddr=0x%x off=%u filesz=%u memsz=%u\n",
+                            i, phdr[i].p_vaddr, phdr[i].p_offset, phdr[i].p_filesz, phdr[i].p_memsz);
+
+                    if (phdr[i].p_filesz > 0) {
+                        memcpy(dest, file_buf + phdr[i].p_offset, phdr[i].p_filesz);
+                    }
+                    if (phdr[i].p_memsz > phdr[i].p_filesz) {
+                        memset((uint8_t*)dest + phdr[i].p_filesz, 0, phdr[i].p_memsz - phdr[i].p_filesz);
+                    }
+                    loaded_segments++;
+                }
+            }
+
+            if (loaded_segments == 0 || entry_point == 0) {
+                printk("[ELF32] HATA: yuklenen PT_LOAD yok veya entry=0x%x\n", entry_point);
+                kfree(file_buf);
+                return 0;
+            }
+        } else if (elf_class == ELFCLASS64) {
+            if (nread < sizeof(elf64_ehdr_t)) {
+                printk("[ELF64] HATA: ELF64 basligi eksik\n");
+                kfree(file_buf);
+                return 0;
+            }
+
+            elf64_ehdr_t* ehdr64 = (elf64_ehdr_t*)file_buf;
+            printk("[ELF64] Algilandi: type=%u machine=%u entry_lo=0x%x phoff_lo=0x%x phnum=%u\n",
+                    ehdr64->e_type,
+                    ehdr64->e_machine,
+                    (uint32_t)ehdr64->e_entry,
+                    (uint32_t)ehdr64->e_phoff,
+                    ehdr64->e_phnum);
+
+            /* Mevcut 32-bit cekirdek yukleyicisi ELF64 ikilileri dogrudan calistirmaz */
+            printk("[ELF64] UYARI: 64-bit ELF ikilisi mevcut 32-bit yukleyici ile calistirilamadi (%s)\n", filepath);
             kfree(file_buf);
             return 0;
-        }
-
-        elf32_phdr_t* phdr = (elf32_phdr_t*)(file_buf + ehdr->e_phoff);
-        int loaded_segments = 0;
-
-        for (uint16_t i = 0; i < ehdr->e_phnum; i++) {
-            if (phdr[i].p_type == PT_LOAD) {
-                if ((uint64_t)phdr[i].p_offset + (uint64_t)phdr[i].p_filesz > nread) {
-                    elf_dbg("[ELF] HATA: segment %u dosya boyutunu asiyor\n", i);
-                    kfree(file_buf);
-                    return 0;
-                }
-
-                void* dest = (void*)(uintptr_t)phdr[i].p_vaddr;
-                elf_dbg("[ELF] PT_LOAD[%u]: vaddr=0x%x off=%u filesz=%u memsz=%u\n", i, phdr[i].p_vaddr, phdr[i].p_offset, phdr[i].p_filesz, phdr[i].p_memsz);
-
-                if (phdr[i].p_filesz > 0) {
-                    memcpy(dest, file_buf + phdr[i].p_offset, phdr[i].p_filesz);
-                }
-                if (phdr[i].p_memsz > phdr[i].p_filesz) {
-                    memset((uint8_t*)dest + phdr[i].p_filesz, 0, phdr[i].p_memsz - phdr[i].p_filesz);
-                }
-                loaded_segments++;
-            }
-        }
-
-        if (loaded_segments == 0 || entry_point == 0) {
-            elf_dbg("[ELF] HATA: yuklenen PT_LOAD yok veya entry=0x%x\n", entry_point);
+        } else {
+            printk("[ELF] HATA: bilinmeyen EI_CLASS=%u (%s)\n", elf_class, filepath);
             kfree(file_buf);
             return 0;
         }
@@ -373,7 +472,8 @@ static uint32_t load_elf_or_binary(const char* filepath) {
     }
 
     uint8_t* ep = (uint8_t*)(uintptr_t)entry_point;
-    elf_dbg("[ELF] entry_point (0x%x) ilk 8 bayt: %x %x %x %x %x %x %x %x\n", entry_point, ep[0], ep[1], ep[2], ep[3], ep[4], ep[5], ep[6], ep[7]);
+    elf_dbg("[ELF] entry_point (0x%x) ilk 8 bayt: %x %x %x %x %x %x %x %x\n",
+            entry_point, ep[0], ep[1], ep[2], ep[3], ep[4], ep[5], ep[6], ep[7]);
 
     kfree(file_buf);
     return entry_point;

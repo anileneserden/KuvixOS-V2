@@ -37,6 +37,7 @@ extern void gdt_init(void);
 extern void idt_init(void);
 
 extern int load_driver_module_named(const char* name, const char* filepath);
+extern void load_command_module(const char* filepath, int argc, char** argv);
 typedef int (*driver_read_fn)(void* buffer, uint32_t size);
 
 extern void* getDriverFunction(const char* driver_name, const char* function_name);
@@ -298,6 +299,9 @@ void kernel_main(uint32_t magic, multiboot_info_t* mbi) {
 
     session_init();
     load_autostart_desktop("/sys/configs/autostart/session.cfg");
+
+    printk("[KMAIN] /bin/bash yukleniyor...\n");
+    load_command_module("/bin/bash", 0, 0);
 
     while (1) {
         if (ehci_read_char) {
