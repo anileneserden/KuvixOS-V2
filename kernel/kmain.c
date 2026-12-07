@@ -21,7 +21,6 @@
 #include <kernel/fs/vfs.h>
 #include <lib/shell.h>
 #include <kernel/exec/loader.h>
-/* getDriverFunction bildiriminin bulunduğu başlık dosyasını buraya ekleyin */
 
 #define MB2_BOOT_MAGIC 0x36D76289U
 #define MB2_TAG_END    0U
@@ -58,10 +57,10 @@ static void init_memory_subsystem(void) {
 
     kmalloc_init((void*)heap_base, heap_size);
 
-    printk("[KMALLOC] _end=0x%llx heap_base=0x%llx heap_size=%u KB\n",
-           (unsigned long long)(uintptr_t)&_end,
-           (unsigned long long)heap_base,
-           (unsigned int)(heap_size / 1024u));
+    printk("[KMALLOC] _end=0x%x heap_base=0x%x heap_size=%u KB\n",
+           (uint32_t)(uintptr_t)&_end,
+           (uint32_t)heap_base,
+           (uint32_t)(heap_size / 1024u));
 }
 
 static void init_display_and_fs(uint32_t magic, uintptr_t mbi_addr) {
@@ -105,8 +104,8 @@ static void init_display_and_fs(uint32_t magic, uintptr_t mbi_addr) {
         pitch = w * (bpp / 8u);
     }
 
-    printk("MB2 FB found=%d addr=0x%llx w=%u h=%u pitch=%u bpp=%u\n",
-           found_fb, (unsigned long long)addr, w, h, pitch, bpp);
+    printk("MB2 FB found=%d addr=0x%x w=%u h=%u pitch=%u bpp=%u\n",
+           found_fb, (uint32_t)addr, w, h, pitch, bpp);
 
     fb_init(addr, w, h, pitch);
     gfx_init();
@@ -126,15 +125,20 @@ static void init_user_session_and_shell(void) {
 }
 
 static void run_main_loop(driver_read_fn ehci_read_char) {
+    printk("[EHCI] read ptr=%p\n", (void*)ehci_read_char);
+
     while (1) {
         if (ehci_read_char) {
             char ch = 0;
             int rc = ehci_read_char(&ch, 1u);
             if (rc > 0) {
-                printk("[KMAIN] rc=%d ch=0x%x ('%c') logged=%d\n",
+                unsigned char uch = (unsigned char)ch;
+                char printable = (uch >= 32u && uch < 127u) ? (char)uch : '?';
+                printk("[EHCI-RX] rc=%d hex=0x%x dec=%u char='%c' logged=%d\n",
                        rc,
-                       (unsigned char)ch,
-                       ch ? ch : '?',
+                       (unsigned int)uch,
+                       (unsigned int)uch,
+                       printable,
                        session_is_logged_in());
                 if (ch != 0) {
                     session_handle_char(ch);
@@ -161,7 +165,11 @@ void kernel_main(uint32_t magic, uintptr_t mbi_addr) {
     asm volatile("sti");
 
     time_init_from_rtc();
-    driver_read_fn ehci_read_char = (driver_read_fn)getDriverFunction("ehci", "read_char");
+    load_autostart_drivers("/sys/configs/autostart/driver.cfg");
+    driver_read_fn ehci_read_char = (driver_read_fn)getDriverFunction("ehci", "read");
+    if (!ehci_read_char) {
+        ehci_read_char = (driver_read_fn)getDriverFunction("ehci", "read_char");
+    }
 
     init_user_session_and_shell();
     run_main_loop(ehci_read_char);

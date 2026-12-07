@@ -338,7 +338,7 @@ static int kernel_get_file_size(const char* path) {
 }
 
 // --- ORTAK ELF OKUYUCU YARDIMCISI (ELF32 + ELF64 AYRIMI) ---
-static uint32_t load_elf_or_binary(const char* filepath) {
+static uint64_t load_elf_or_binary(const char* filepath) {
     if (!filepath) return 0;
 
     vfs_stat_t st;
@@ -365,7 +365,7 @@ static uint32_t load_elf_or_binary(const char* filepath) {
 
     elf_dbg("[ELF] Dosya okundu: %s, boyut=%u byte\n", filepath, nread);
 
-    uint32_t entry_point = 0;
+    uint64_t entry_point = 0;
 
     if (nread >= 16 &&
         file_buf[0] == 0x7F && file_buf[1] == 'E' &&
@@ -381,10 +381,10 @@ static uint32_t load_elf_or_binary(const char* filepath) {
             }
 
             elf32_ehdr_t* ehdr = (elf32_ehdr_t*)file_buf;
-            entry_point = ehdr->e_entry;
+            entry_point = (uint64_t)ehdr->e_entry;
 
-            elf_dbg("[ELF32] Bulundu: type=%u machine=%u entry=0x%x phoff=%u phnum=%u\n",
-                    ehdr->e_type, ehdr->e_machine, ehdr->e_entry, ehdr->e_phoff, ehdr->e_phnum);
+            printk("[ELF32] Bulundu: type=%u machine=%u entry=0x%x phoff=%u phnum=%u\n",
+                   ehdr->e_type, ehdr->e_machine, ehdr->e_entry, ehdr->e_phoff, ehdr->e_phnum);
 
             if (ehdr->e_machine != EM_386) {
                 printk("[ELF32] HATA: desteklenmeyen mimari (e_machine=%u)\n", ehdr->e_machine);
@@ -423,8 +423,8 @@ static uint32_t load_elf_or_binary(const char* filepath) {
                     }
 
                     void* dest = (void*)(uintptr_t)phdr[i].p_vaddr;
-                    elf_dbg("[ELF32] PT_LOAD[%u]: vaddr=0x%x off=%u filesz=%u memsz=%u\n",
-                            i, phdr[i].p_vaddr, phdr[i].p_offset, phdr[i].p_filesz, phdr[i].p_memsz);
+                    printk("[ELF32-LOAD] seg=%u vaddr=0x%x off=%u filesz=%u memsz=%u\n",
+                           i, phdr[i].p_vaddr, phdr[i].p_offset, phdr[i].p_filesz, phdr[i].p_memsz);
 
                     if (phdr[i].p_filesz > 0) {
                         memcpy(dest, file_buf + phdr[i].p_offset, phdr[i].p_filesz);
@@ -437,7 +437,7 @@ static uint32_t load_elf_or_binary(const char* filepath) {
             }
 
             if (loaded_segments == 0 || entry_point == 0) {
-                printk("[ELF32] HATA: yuklenen PT_LOAD yok veya entry=0x%x\n", entry_point);
+                printk("[ELF32] HATA: yuklenen PT_LOAD yok veya entry=0x%x\n", (uint32_t)entry_point);
                 kfree(file_buf);
                 return 0;
             }
@@ -449,31 +449,91 @@ static uint32_t load_elf_or_binary(const char* filepath) {
             }
 
             elf64_ehdr_t* ehdr64 = (elf64_ehdr_t*)file_buf;
-            printk("[ELF64] Algilandi: type=%u machine=%u entry_lo=0x%x phoff_lo=0x%x phnum=%u\n",
-                    ehdr64->e_type,
-                    ehdr64->e_machine,
-                    (uint32_t)ehdr64->e_entry,
-                    (uint32_t)ehdr64->e_phoff,
-                    ehdr64->e_phnum);
+            uint64_t entry64 = ehdr64->e_entry;
 
-            /* Mevcut 32-bit cekirdek yukleyicisi ELF64 ikilileri dogrudan calistirmaz */
-            printk("[ELF64] UYARI: 64-bit ELF ikilisi mevcut 32-bit yukleyici ile calistirilamadi (%s)\n", filepath);
-            kfree(file_buf);
-            return 0;
+            printk("[ELF64] Algilandi: type=%u machine=%u entry_lo=0x%x phoff_lo=0x%x phnum=%u\n",
+                   ehdr64->e_type,
+                   ehdr64->e_machine,
+                   (uint32_t)entry64,
+                   (uint32_t)ehdr64->e_phoff,
+                   ehdr64->e_phnum);
+
+            if (ehdr64->e_machine != EM_X86_64) {
+                printk("[ELF64] HATA: desteklenmeyen 64-bit mimari (e_machine=%u)\n", ehdr64->e_machine);
+                kfree(file_buf);
+                return 0;
+            }
+
+            if (ehdr64->e_type != ET_EXEC && ehdr64->e_type != ET_DYN) {
+                printk("[ELF64] HATA: desteklenmeyen ELF64 turu (e_type=%u)\n", ehdr64->e_type);
+                kfree(file_buf);
+                return 0;
+            }
+
+            if (ehdr64->e_phoff == 0 || ehdr64->e_phnum == 0 ||
+                ehdr64->e_phoff + (uint64_t)ehdr64->e_phnum * sizeof(elf64_phdr_t) > nread) {
+                printk("[ELF64] HATA: gecersiz ELF64 program header tablosu\n");
+                kfree(file_buf);
+                return 0;
+            }
+
+            elf64_phdr_t* phdr64 = (elf64_phdr_t*)(file_buf + ehdr64->e_phoff);
+            int loaded_segments = 0;
+
+            for (uint16_t i = 0; i < ehdr64->e_phnum; i++) {
+                if (phdr64[i].p_type == PT_LOAD) {
+                    if (phdr64[i].p_offset + phdr64[i].p_filesz > nread) {
+                        printk("[ELF64] HATA: segment %u dosya boyutunu asiyor\n", i);
+                        kfree(file_buf);
+                        return 0;
+                    }
+
+                    if (phdr64[i].p_memsz < phdr64[i].p_filesz) {
+                        printk("[ELF64] HATA: segment %u memsz < filesz\n", i);
+                        kfree(file_buf);
+                        return 0;
+                    }
+
+                    void* dest = (void*)(uintptr_t)phdr64[i].p_vaddr;
+                    printk("[ELF64-LOAD] seg=%u vaddr=0x%x off=0x%x filesz=%u memsz=%u\n",
+                           i,
+                           (uint32_t)phdr64[i].p_vaddr,
+                           (uint32_t)phdr64[i].p_offset,
+                           (uint32_t)phdr64[i].p_filesz,
+                           (uint32_t)phdr64[i].p_memsz);
+
+                    if (phdr64[i].p_filesz > 0) {
+                        memcpy(dest, file_buf + phdr64[i].p_offset, (size_t)phdr64[i].p_filesz);
+                    }
+                    if (phdr64[i].p_memsz > phdr64[i].p_filesz) {
+                        memset((uint8_t*)dest + phdr64[i].p_filesz, 0,
+                               (size_t)(phdr64[i].p_memsz - phdr64[i].p_filesz));
+                    }
+                    loaded_segments++;
+                }
+            }
+
+            if (loaded_segments == 0 || entry64 == 0) {
+                printk("[ELF64] HATA: yuklenen PT_LOAD yok veya entry=0x%x\n", (uint32_t)entry64);
+                kfree(file_buf);
+                return 0;
+            }
+
+            entry_point = entry64;
         } else {
             printk("[ELF] HATA: bilinmeyen EI_CLASS=%u (%s)\n", elf_class, filepath);
             kfree(file_buf);
             return 0;
         }
     } else {
-        entry_point = DEFAULT_LOAD_ADDRESS;
-        elf_dbg("[ELF] Raw binary olarak yukleniyor: entry=0x%x boyut=%u\n", entry_point, nread);
+        entry_point = (uint64_t)DEFAULT_LOAD_ADDRESS;
+        elf_dbg("[ELF] Raw binary olarak yukleniyor: entry=0x%x boyut=%u\n", (uint32_t)entry_point, nread);
         memcpy((void*)(uintptr_t)entry_point, file_buf, nread);
     }
 
     uint8_t* ep = (uint8_t*)(uintptr_t)entry_point;
-    elf_dbg("[ELF] entry_point (0x%x) ilk 8 bayt: %x %x %x %x %x %x %x %x\n",
-            entry_point, ep[0], ep[1], ep[2], ep[3], ep[4], ep[5], ep[6], ep[7]);
+    printk("[ELF-EP] entry=0x%x bytes: %x %x %x %x %x %x %x %x\n",
+           (uint32_t)entry_point, ep[0], ep[1], ep[2], ep[3], ep[4], ep[5], ep[6], ep[7]);
 
     kfree(file_buf);
     return entry_point;
@@ -716,48 +776,52 @@ static void* kapi_dma_alloc(uint32_t size, uint32_t align) {
 
 int load_driver_module_named(const char* name, const char* filepath) {
     if (!filepath || !name) return -1;
-    printk("[LOADER] Sürücü yükleniyor (%s): %s\n", name, filepath);
+    printk("[LOADER] Surucu yukleniyor (%s): %s\n", name, filepath);
 
     uint32_t entry_point = load_elf_or_binary(filepath);
     if (!entry_point) {
-        printk("Hata: Sürücü yüklenemedi!\n");
+        printk("Hata: Surucu yuklenemedi!\n");
         return -1;
     }
 
     static KernelAPI kapi;
+    memset(&kapi, 0, sizeof(KernelAPI));
     kapi.printk = printk;
     kapi.inb = inb;
     kapi.outb = outb;
     kapi.pci_read32 = pci_read32;
     kapi.pci_write32 = pci_write32;
     kapi.dma_alloc = kapi_dma_alloc;
+    kapi.getDriverFunction = getDriverFunction;
 
     static KDF_Operations driver_ops;
     memset(&driver_ops, 0, sizeof(KDF_Operations));
 
-    printk("[LOADER DEBUG] init_func cagrilmadan once &driver_ops = %p, ops->control = %p\n", &driver_ops, driver_ops.control);
+    printk("[LOADER DEBUG] init_func oncesi &driver_ops=%p read=%p control=%p\n",
+           (void*)&driver_ops, (void*)driver_ops.read, (void*)driver_ops.control);
 
     typedef int (*driver_init_t)(KernelAPI*, KDF_Operations*);
     driver_init_t init_func = (driver_init_t)(uintptr_t)entry_point;
 
     int result = init_func(&kapi, &driver_ops);
 
-    if (!driver_ops.control && streq(name, "rtc")) {
-        printk("[LOADER WARN] RTC ops.control adresi ELF relokasyon kısıtı nedeniyle 0x0 kaldı.\n");
-    }
+    printk("[LOADER DEBUG] init_func sonrasi rc=%d read=%p control=%p\n",
+           result, (void*)driver_ops.read, (void*)driver_ops.control);
 
-    printk("[LOADER DEBUG] init_func cagrildiktan sonra ops->control = %p\n", driver_ops.control);
+    if (!driver_ops.control && streq(name, "rtc")) {
+        printk("[LOADER WARN] RTC ops.control adresi ELF relokasyon kisiti nedeniyle 0x0 kaldi.\n");
+    }
 
     if (result) {
         if (!driver_ops.control && streq(name, "rtc")) {
-            printk("Hata: RTC sürücüsü başlatıldı ancak ops.control atanmadı!\n");
+            printk("Hata: RTC surucusu baslatildi ancak ops.control atanmadi!\n");
         }
 
         register_driver_ops(name, &driver_ops);
-        printk("[LOADER] Sürücü başarıyla başlatıldı ve kaydedildi!\n");
+        printk("[LOADER] Surucu basariyla baslatildi ve kaydedildi!\n");
         return 0;
     } else {
-        printk("Hata: Sürücü başlatma rutininden başarısız döndü!\n");
+        printk("Hata: Surucu baslatma rutininden basarisiz dondu!\n");
         return -1;
     }
 }
