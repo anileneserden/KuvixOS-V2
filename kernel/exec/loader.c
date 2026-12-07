@@ -222,16 +222,20 @@ static int kernel_render_kbi(int target_x, int target_y, const char* filepath) {
     return 1;
 }
 
-static int kernel_read_file(const char* path, char* buffer, uint32_t max_size) {
+static int kernel_read_file(const char* path, char* buffer, size_t max_size) {
     if (!path || !buffer || max_size == 0) return -1;
     uint32_t nread = 0;
-    if (vfs_read_all(path, (uint8_t*)buffer, max_size, &nread)) {
+    if (vfs_read_all(path, (uint8_t*)buffer, (uint32_t)max_size, &nread)) {
         return (int)nread;
     }
     return -1;
 }
 
-static int kernel_get_cwd(char* buffer, uint32_t max_size) {
+static int kernel_read_file_u32(const char* path, char* buffer, uint32_t max_size) {
+    return kernel_read_file(path, buffer, (size_t)max_size);
+}
+
+static int kernel_get_cwd(char* buffer, size_t max_size) {
     if (!buffer || max_size == 0) return -1;
 
     const char* cwd = vfs_get_cwd();
@@ -298,7 +302,7 @@ static int read_dir_collect_cb(const char* path, uint32_t size, void* u) {
     return 1;
 }
 
-static int kernel_read_dir(const char* path, char* buffer, uint32_t max_size) {
+static int kernel_read_dir(const char* path, char* buffer, size_t max_size) {
     if (!buffer || max_size == 0) return -1;
 
     char resolved[VFS_PATH_MAX];
@@ -316,7 +320,7 @@ static int kernel_read_dir(const char* path, char* buffer, uint32_t max_size) {
     buffer[0] = '\0';
     read_dir_ctx_t ctx = {
         .buf = buffer,
-        .cap = max_size,
+        .cap = (uint32_t)max_size,
         .pos = 0,
         .count = 0
     };
@@ -589,12 +593,12 @@ void load_desktop_module(const char* filepath) {
     if (!filepath) return;
     printk("[LOADER] Desktop yukleniyor: %s\n", filepath);
 
-    uint32_t entry_point = load_elf_or_binary(filepath);
+    uint64_t entry_point = (uint64_t)load_elf_or_binary(filepath);
     if (!entry_point) {
         printk("[LOADER] Hata: Desktop yuklenemedi!\n");
         return;
     }
-    printk("[LOADER] entry_point=0x%x\n", entry_point);
+    printk("[LOADER] entry_point=0x%llx\n", (unsigned long long)entry_point);
 
     memset(&g_de_api, 0, sizeof(DE_API));
     g_de_api.screen_width      = (int)fb_get_width();
@@ -610,7 +614,7 @@ void load_desktop_module(const char* filepath) {
     g_de_api.render_kbi        = kernel_render_kbi;
     g_de_api.dmg_union_replace = (void*)(uintptr_t)fb_present_rect;
     g_de_api.create_file       = (void*)(uintptr_t)kvxfs_write_all;
-    g_de_api.read_file         = kernel_read_file;
+    g_de_api.read_file         = kernel_read_file_u32;
     g_de_api.fill_round_rect   = gfx_fill_round_rect;
     g_de_api.fill_round_rect4  = gfx_fill_round_rect4;
     g_de_api.get_file_count    = kvxfs_get_file_count;
@@ -622,8 +626,8 @@ void load_desktop_module(const char* filepath) {
     fb_present();
     */
 
-    printk("[LOADER] start_de cagriliyor (0x%x)...\n", entry_point);
-    typedef void (__attribute__((cdecl)) *de_entry_t)(DE_API*);
+    printk("[LOADER] start_de cagriliyor (0x%llx)...\n", (unsigned long long)entry_point);
+    typedef void (*de_entry_t)(DE_API*);
     de_entry_t start_de = (de_entry_t)(uintptr_t)entry_point;
     start_de(&g_de_api);
 
@@ -638,7 +642,7 @@ void load_login_module(const char* filepath) {
     if (!filepath) return;
     printk("[LOADER] Login ekrani yukleniyor: %s\n", filepath);
 
-    uint32_t entry_point = load_elf_or_binary(filepath);
+    uint64_t entry_point = (uint64_t)load_elf_or_binary(filepath);
     if (!entry_point) {
         printk("Hata: Login ekrani yuklenemedi!\n");
         return;
@@ -655,7 +659,7 @@ void load_login_module(const char* filepath) {
     g_login_api.get_key        = kernel_get_key;
     g_login_api.get_time       = kernel_get_time;
     g_login_api.log            = kernel_log;
-    g_login_api.read_file      = kernel_read_file;
+    g_login_api.read_file      = kernel_read_file_u32;
     g_login_api.render_kbi     = kernel_render_kbi;
     g_login_api.start_desktop  = kernel_start_desktop_from_login;
 
@@ -663,7 +667,7 @@ void load_login_module(const char* filepath) {
     fb_clear(0x000000);
     fb_present();
 
-    typedef void (__attribute__((cdecl)) *login_entry_t)(LoginAPI*);
+    typedef void (*login_entry_t)(LoginAPI*);
     login_entry_t start_login = (login_entry_t)(uintptr_t)entry_point;
     start_login(&g_login_api);
 
@@ -726,14 +730,13 @@ static void register_driver_ops(const char* name, KDF_Operations* ops) {
     g_driver_count++;
 }
 
-static int kernel_get_driver_value(const char* driver_name, const char* key, char* out_buf, uint32_t max_size) {
+static int kernel_get_driver_value(const char* driver_name, const char* key, char* out_buf, size_t max_size) {
     if (!driver_name || !key || !out_buf || max_size == 0) return -1;
 
     for (int i = 0; i < g_driver_count; i++) {
         if (strcmp(g_drivers[i].name, driver_name) == 0) {
             if (g_drivers[i].ops.control) {
-                int res = g_drivers[i].ops.control(key, out_buf, max_size);
-                // 🔍 Buraya log ekleyelim ki kontrol fonksiyonunun ne döndürdüğünü görelim:
+                int res = g_drivers[i].ops.control(key, out_buf, (uint32_t)max_size);
                 printk("[LOADER DEBUG] Driver control sonucu: %d\n", res);
                 return res;
             } else {
@@ -766,11 +769,12 @@ void* getDriverFunction(const char* driver_name, const char* function_name) {
 }
 
 static void* kapi_dma_alloc(uint32_t size, uint32_t align) {
-    if (size == 0) return 0;
+    if (size == 0) return NULL;
     if (align < 4u) align = 4u;
-    uint32_t raw = (uint32_t)kmalloc(size + align);
-    if (!raw) return 0;
-    uint32_t aligned = (raw + (align - 1u)) & ~(align - 1u);
+    uintptr_t raw = (uintptr_t)kmalloc((size_t)size + (size_t)align);
+    if (!raw) return NULL;
+    uintptr_t step = (uintptr_t)align;
+    uintptr_t aligned = (raw + (step - 1u)) & ~(step - 1u);
     return (void*)aligned;
 }
 
@@ -862,7 +866,7 @@ void load_autostart_drivers(const char* cfg_path) {
     }
 
     uint32_t bytes_read = 0;
-    if (!vfs_read_all(cfg_path, buf, st.size + 1, &bytes_read) || bytes_read == 0) {
+    if (!vfs_read_all(cfg_path, (uint8_t*)buf, st.size + 1, &bytes_read) || bytes_read == 0) {
         printk("[AUTOSTART] '%s' okunamadi.\n", cfg_path);
         kfree(buf);
         return;
@@ -924,7 +928,7 @@ void load_autostart_desktop(const char* cfg_path) {
     }
 
     uint32_t bytes_read = 0;
-    if (!vfs_read_all(cfg_path, buf, st.size + 1, &bytes_read) || bytes_read == 0) {
+    if (!vfs_read_all(cfg_path, (uint8_t*)buf, st.size + 1, &bytes_read) || bytes_read == 0) {
         printk("[AUTOSTART-DE] '%s' okunamadi.\n", cfg_path);
         kfree(buf);
         return;
@@ -995,7 +999,7 @@ static void cmd_print_wrapper(const char* str) {
 void load_command_module(const char* filepath, int argc, char** argv) {
     if (!filepath) return;
 
-    uint32_t entry_point = load_elf_or_binary(filepath);
+    uint64_t entry_point = (uint64_t)load_elf_or_binary(filepath);
     if (!entry_point) {
         printk("Hata: Komut yuklenemedi veya bulunamadi: %s\n", filepath);
         return;
@@ -1007,13 +1011,13 @@ void load_command_module(const char* filepath, int argc, char** argv) {
     g_cmd_api.read_file        = kernel_read_file;
     g_cmd_api.read_dir         = kernel_read_dir;
     g_cmd_api.get_file_size    = kernel_get_file_size;
-    g_cmd_api.write_file       = (void*)(uintptr_t)kvxfs_write_all;
+    g_cmd_api.write_file       = (int (*)(const char*, const char*, size_t))kvxfs_write_all;
     g_cmd_api.get_driver_value = kernel_get_driver_value;
     g_cmd_api.load_driver      = load_driver_module_named;
     g_cmd_api.get_cwd          = kernel_get_cwd;
     g_cmd_api.set_cwd          = kernel_set_cwd;
 
-    typedef void (__attribute__((cdecl)) *cmd_entry_t)(int, char**, CmdAPI*);
+    typedef void (*cmd_entry_t)(int, char**, CmdAPI*);
     cmd_entry_t start_cmd = (cmd_entry_t)(uintptr_t)entry_point;
 
     start_cmd(argc, argv, &g_cmd_api);
