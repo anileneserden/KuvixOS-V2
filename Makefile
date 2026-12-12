@@ -157,7 +157,8 @@ run: iso
 		-device usb-kbd,bus=ehci.0 \
 		-device usb-mouse,bus=ehci.0 \
 		-boot d \
-		-vga std \
+		-vga none \
+		-device virtio-gpu-pci,id=vgpu0 \
 		-display sdl,gl=on \
 		-net nic,model=e1000 -net user \
 		-rtc base=localtime \
@@ -191,7 +192,8 @@ run-aio: $(KERNEL)
 		-device usb-storage,drive=usbstick,bus=ehci.0 \
 		-device usb-kbd,bus=ehci.0 \
 		-boot c \
-		-vga std \
+		-vga none \
+		-device virtio-gpu-pci,id=vgpu0 \
 		-display sdl,gl=on \
 		-net nic,model=e1000 -net user \
 		-rtc base=localtime \
