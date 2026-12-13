@@ -13,6 +13,24 @@ static uint32_t FB_HEIGHT = 0;
 static uint32_t FB_PITCH_BYTES  = 0; // bytes per scanline
 static uint32_t FB_PITCH_PIXELS = 0; // pixels per scanline (pitch/4 for 32bpp)
 
+typedef void (*fb_present_hook_t)(int x, int y, int w, int h);
+static fb_present_hook_t g_present_hook = 0;
+
+void fb_set_present_hook(fb_present_hook_t hook) {
+    g_present_hook = hook;
+}
+
+void fb_rebind_surface(uintptr_t new_backbuffer, uint32_t width, uint32_t height, uint32_t pitch_bytes) {
+    if (!new_backbuffer || width == 0 || height == 0) return;
+    fb_backbuffer = (uint32_t*)new_backbuffer;
+    fb_addr = (volatile uint32_t*)new_backbuffer;
+    FB_WIDTH = width;
+    FB_HEIGHT = height;
+    FB_PITCH_BYTES = (pitch_bytes > 0) ? pitch_bytes : (width * 4U);
+    FB_PITCH_PIXELS = FB_PITCH_BYTES / 4U;
+    if (FB_PITCH_PIXELS == 0) FB_PITCH_PIXELS = FB_WIDTH;
+}
+
 void fb_init(uintptr_t lfb_addr, uint32_t width, uint32_t height, uint32_t pitch_bytes) {
     fb_addr = (volatile uint32_t*)lfb_addr;
 
@@ -66,20 +84,20 @@ void fb_clear(uint32_t color) {
 }
 
 void fb_present(void) {
-    if (!fb_addr || !fb_backbuffer) return;
-    if (fb_addr == fb_backbuffer) return;
-
-    // Donanım framebuffer pitch'i packed olmayabilir -> satır satır kopyala
-    for (uint32_t y = 0; y < FB_HEIGHT; y++) {
-        volatile uint32_t* dst = fb_addr + y * FB_PITCH_PIXELS;
-        uint32_t* src = fb_backbuffer + y * FB_WIDTH;
-        memcpy(dst, src, FB_WIDTH * sizeof(uint32_t));
+    if (fb_addr && fb_backbuffer && fb_addr != fb_backbuffer) {
+        // Donanım framebuffer pitch'i packed olmayabilir -> satır satır kopyala
+        for (uint32_t y = 0; y < FB_HEIGHT; y++) {
+            volatile uint32_t* dst = fb_addr + y * FB_PITCH_PIXELS;
+            uint32_t* src = fb_backbuffer + y * FB_WIDTH;
+            memcpy(dst, src, FB_WIDTH * sizeof(uint32_t));
+        }
+    }
+    if (g_present_hook && FB_WIDTH > 0 && FB_HEIGHT > 0) {
+        g_present_hook(0, 0, (int)FB_WIDTH, (int)FB_HEIGHT);
     }
 }
 
 void fb_present_rect(int x, int y, int w, int h) {
-    if (!fb_addr || !fb_backbuffer) return;
-
     if (x < 0) { w += x; x = 0; }
     if (y < 0) { h += y; y = 0; }
     if (w <= 0 || h <= 0) return;
@@ -88,10 +106,15 @@ void fb_present_rect(int x, int y, int w, int h) {
     if ((uint32_t)(y + h) > FB_HEIGHT) h = (int)FB_HEIGHT - y;
     if (w <= 0 || h <= 0) return;
 
-    for (int yy = 0; yy < h; yy++) {
-        volatile uint32_t* dst = fb_addr + (uint32_t)(y + yy) * FB_PITCH_PIXELS + (uint32_t)x;
-        uint32_t* src = fb_backbuffer + (uint32_t)(y + yy) * FB_WIDTH + (uint32_t)x;
-        memcpy(dst, src, (uint32_t)w * sizeof(uint32_t));
+    if (fb_addr && fb_backbuffer && fb_addr != fb_backbuffer) {
+        for (int yy = 0; yy < h; yy++) {
+            volatile uint32_t* dst = fb_addr + (uint32_t)(y + yy) * FB_PITCH_PIXELS + (uint32_t)x;
+            uint32_t* src = fb_backbuffer + (uint32_t)(y + yy) * FB_WIDTH + (uint32_t)x;
+            memcpy(dst, src, (uint32_t)w * sizeof(uint32_t));
+        }
+    }
+    if (g_present_hook) {
+        g_present_hook(x, y, w, h);
     }
 }
 

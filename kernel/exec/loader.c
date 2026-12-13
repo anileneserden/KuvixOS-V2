@@ -938,6 +938,48 @@ static int rtc_fallback_control(const char* command, void* arg, uint32_t arg_siz
     return -1;
 }
 
+typedef struct {
+    uint32_t width;
+    uint32_t height;
+    uint32_t pitch;
+    uint32_t bpp;
+    uint32_t fb_addr;
+} loader_fb_info_t;
+
+typedef int (*fb_driver_control_fn_t)(const char* command, void* arg, uint32_t arg_size);
+static fb_driver_control_fn_t g_fb_driver_ctrl = 0;
+
+static void loader_fb_present_hook(int x, int y, int w, int h) {
+    if (!g_fb_driver_ctrl) return;
+    uint32_t rect[4] = {
+        (x > 0) ? (uint32_t)x : 0U,
+        (y > 0) ? (uint32_t)y : 0U,
+        (w > 0) ? (uint32_t)w : 0U,
+        (h > 0) ? (uint32_t)h : 0U
+    };
+    g_fb_driver_ctrl("flush", rect, sizeof(rect));
+}
+
+static void try_bind_fb_driver(const char* name) {
+    if (!name) return;
+    fb_driver_control_fn_t ctrl =
+        (fb_driver_control_fn_t)(uintptr_t)getDriverFunction(name, "control");
+    if (!ctrl) return;
+
+    loader_fb_info_t info;
+    memset(&info, 0, sizeof(info));
+    if (ctrl("get_fb_info", &info, sizeof(info)) == 0 &&
+        info.fb_addr != 0 && info.width > 0 && info.height > 0) {
+        g_fb_driver_ctrl = ctrl;
+        fb_rebind_surface((uintptr_t)info.fb_addr, info.width, info.height, info.pitch);
+        fb_set_present_hook(loader_fb_present_hook);
+        fb_clear(0x00000000);
+        fb_present();
+        printk("[LOADER] Grafik backend baglandi (%s): %ux%u pitch=%u fb=0x%x\n",
+               name, info.width, info.height, info.pitch, info.fb_addr);
+    }
+}
+
 static void register_driver_ops(const char* name, KDF_Operations* ops) {
     if (!name || !ops || g_driver_count >= MAX_LOADED_DRIVERS) return;
 
@@ -959,6 +1001,7 @@ static void register_driver_ops(const char* name, KDF_Operations* ops) {
     }
 
     g_driver_count++;
+    try_bind_fb_driver(g_drivers[g_driver_count].name);
 }
 
 static int kernel_get_driver_value(const char* driver_name, const char* key, char* out_buf, uint32_t max_size) {
