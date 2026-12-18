@@ -12,6 +12,7 @@
 #include <kernel/printk.h>
 #include <kernel/drivers/video/gfx.h>
 #include <kernel/fs/kvxfs.h>
+#include <kernel/serial.h>
 #include <arch/x86/io.h>
 
 #include <kernel/drivers/pci.h>
@@ -1189,7 +1190,7 @@ int load_driver_module_named(const char* name, const char* filepath) {
 
     static KernelAPI kapi;
     memset(&kapi, 0, sizeof(KernelAPI));
-    kapi.printk = printk;
+    kapi.printk = serial_printf;
     kapi.inb = inb;
     kapi.outb = outb;
     kapi.pci_read32 = pci_read32;
