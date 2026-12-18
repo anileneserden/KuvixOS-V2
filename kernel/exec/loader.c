@@ -7,6 +7,7 @@
 #include <kernel/drivers/video/fb.h>
 #include <kernel/fs/vfs.h>
 #include <kernel/memory/kmalloc.h>
+#include <init/session.h>
 #include <lib/string.h>
 #include <kernel/printk.h>
 #include <kernel/drivers/video/gfx.h>
@@ -332,6 +333,7 @@ typedef struct {
 // İleri bildirimler (Forward Declarations)
 void load_desktop_module(const char* filepath);
 void load_login_module(const char* filepath);
+void load_shell_module(const char* filepath);
 int load_driver_module_named(const char* name, const char* filepath);
 
 // --- ORTAK KERNEL WRAPPER'LARI ---
@@ -824,7 +826,7 @@ void load_desktop_module(const char* filepath) {
     if (!filepath) return;
     printk("[LOADER] Desktop yukleniyor: %s\n", filepath);
 
-    uint32_t entry_point = load_elf_or_binary(filepath);
+    uint64_t entry_point = load_elf_or_binary(filepath);
     if (!entry_point) {
         printk("[LOADER] Hata: Desktop yuklenemedi!\n");
         return;
@@ -858,7 +860,7 @@ void load_desktop_module(const char* filepath) {
     */
 
     printk("[LOADER] start_de cagriliyor (0x%x)...\n", entry_point);
-    typedef void (__attribute__((cdecl)) *de_entry_t)(DE_API*);
+    typedef void (*de_entry_t)(DE_API*);
     de_entry_t start_de = (de_entry_t)(uintptr_t)entry_point;
     start_de(&g_de_api);
 
@@ -898,12 +900,135 @@ void load_login_module(const char* filepath) {
     fb_clear(0x000000);
     fb_present();
 
-    typedef void (__attribute__((cdecl)) *login_entry_t)(LoginAPI*);
+    typedef void (*login_entry_t)(LoginAPI*);
     login_entry_t start_login = (login_entry_t)(uintptr_t)entry_point;
     start_login(&g_login_api);
 
     fb_console_set_enabled(true);
     printk("[LOADER] Login ekrani sonlandirildi.\n");
+}
+
+// --- 3. KABUK YÜKLEYİCİ (/bin/ksh) ---
+typedef struct {
+    uint32_t abi_version;
+    const char* user;
+    const char* hostname;
+    const char* cwd;
+
+    void (*write)(const char* s);
+    void (*write_len)(const char* buf, size_t len);
+    int  (*read_char)(char* out_ch);
+    void (*flush)(void);
+    void (*clear)(void);
+    void (*set_color)(uint32_t fg, uint32_t bg);
+    int  (*spawn)(const char* path);
+    void (*exit_shell)(int code);
+} loader_shell_api_t;
+
+static loader_shell_api_t g_shell_api;
+
+static void shell_api_write(const char* s) {
+    if (!s) return;
+    if (fb_console_is_enabled()) {
+        fb_console_write_utf8(s);
+    } else {
+        shell_write_output(s);
+    }
+}
+
+static void shell_api_write_len(const char* buf, size_t len) {
+    if (!buf || len == 0) return;
+    for (size_t i = 0; i < len; i++) {
+        if (fb_console_is_enabled()) {
+            fb_console_putc(buf[i]);
+        } else {
+            char tmp[2] = { buf[i], '\0' };
+            shell_write_output(tmp);
+        }
+    }
+}
+
+static int shell_api_read_char(char* out_ch) {
+    if (!out_ch) return 0;
+    typedef int (*drv_read_fn)(void* buffer, uint32_t size);
+    drv_read_fn ehci_read = (drv_read_fn)(uintptr_t)getDriverFunction("ehci", "read");
+    if (!ehci_read) {
+        ehci_read = (drv_read_fn)(uintptr_t)getDriverFunction("ehci", "read_char");
+    }
+    if (!ehci_read) return 0;
+
+    char ch = 0;
+    int rc = ehci_read(&ch, 1u);
+    if (rc > 0 && ch != 0) {
+        *out_ch = ch;
+        return 1;
+    }
+    return 0;
+}
+
+static void shell_api_flush(void) {
+    if (fb_console_is_enabled()) {
+        fb_console_flush();
+    }
+}
+
+static void shell_api_clear(void) {
+    if (fb_console_is_enabled()) {
+        fb_console_clear();
+    }
+}
+
+static void shell_api_set_color(uint32_t fg, uint32_t bg) {
+    if (fb_console_is_enabled()) {
+        fb_console_set_color(fg, bg);
+    }
+}
+
+static int shell_api_spawn(const char* path) {
+    if (!path || path[0] == '\0') return -1;
+    load_command_module(path, 0, 0);
+    return 0;
+}
+
+static void shell_api_exit(int code) {
+    printk("[LOADER] Shell cikis kodu: %d\n", code);
+}
+
+void load_shell_module(const char* filepath) {
+    if (!filepath) return;
+    printk("[LOADER] Shell yukleniyor: %s\n", filepath);
+
+    uint64_t entry_point = load_elf_or_binary(filepath);
+    if (!entry_point) {
+        printk("[LOADER] Hata: Shell yuklenemedi: %s\n", filepath);
+        return;
+    }
+
+    const user_session_t* sess = session_get_current();
+    const char* cwd = vfs_get_cwd();
+
+    memset(&g_shell_api, 0, sizeof(loader_shell_api_t));
+    g_shell_api.abi_version = 1U;
+    g_shell_api.user        = (sess && sess->username[0]) ? sess->username : "anil";
+    g_shell_api.hostname    = "kuvix";
+    g_shell_api.cwd         = (cwd && cwd[0]) ? cwd : "/home/anil";
+    g_shell_api.write       = shell_api_write;
+    g_shell_api.write_len   = shell_api_write_len;
+    g_shell_api.read_char   = shell_api_read_char;
+    g_shell_api.flush       = shell_api_flush;
+    g_shell_api.clear       = shell_api_clear;
+    g_shell_api.set_color   = shell_api_set_color;
+    g_shell_api.spawn       = shell_api_spawn;
+    g_shell_api.exit_shell  = shell_api_exit;
+
+    fb_console_set_enabled(true);
+    fb_console_flush();
+
+    typedef void (*shell_entry_t)(loader_shell_api_t*);
+    shell_entry_t start_shell = (shell_entry_t)(uintptr_t)entry_point;
+    start_shell(&g_shell_api);
+
+    printk("[LOADER] Shell sonlandirildi.\n");
 }
 
 // --- SÜRÜCÜ KAYIT VE YÖNETİM SİSTEMİ ---
@@ -1046,9 +1171,9 @@ void* getDriverFunction(const char* driver_name, const char* function_name) {
 static void* kapi_dma_alloc(uint32_t size, uint32_t align) {
     if (size == 0) return 0;
     if (align < 4u) align = 4u;
-    uint32_t raw = (uint32_t)kmalloc(size + align);
+    uintptr_t raw = (uintptr_t)kmalloc(size + align);
     if (!raw) return 0;
-    uint32_t aligned = (raw + (align - 1u)) & ~(align - 1u);
+    uintptr_t aligned = (raw + (align - 1u)) & ~(uintptr_t)(align - 1u);
     return (void*)aligned;
 }
 
@@ -1140,7 +1265,7 @@ void load_autostart_drivers(const char* cfg_path) {
     }
 
     uint32_t bytes_read = 0;
-    if (!vfs_read_all(cfg_path, buf, st.size + 1, &bytes_read) || bytes_read == 0) {
+    if (!vfs_read_all(cfg_path, (uint8_t*)buf, st.size + 1, &bytes_read) || bytes_read == 0) {
         printk("[AUTOSTART] '%s' okunamadi.\n", cfg_path);
         kfree(buf);
         return;
@@ -1202,7 +1327,7 @@ void load_autostart_desktop(const char* cfg_path) {
     }
 
     uint32_t bytes_read = 0;
-    if (!vfs_read_all(cfg_path, buf, st.size + 1, &bytes_read) || bytes_read == 0) {
+    if (!vfs_read_all(cfg_path, (uint8_t*)buf, st.size + 1, &bytes_read) || bytes_read == 0) {
         printk("[AUTOSTART-DE] '%s' okunamadi.\n", cfg_path);
         kfree(buf);
         return;
@@ -1291,7 +1416,7 @@ void load_command_module(const char* filepath, int argc, char** argv) {
     g_cmd_api.get_cwd          = kernel_get_cwd;
     g_cmd_api.set_cwd          = kernel_set_cwd;
 
-    typedef void (__attribute__((cdecl)) *cmd_entry_t)(int, char**, CmdAPI*);
+    typedef void (*cmd_entry_t)(int, char**, CmdAPI*);
     cmd_entry_t start_cmd = (cmd_entry_t)(uintptr_t)entry_point;
 
     start_cmd(argc, argv, &g_cmd_api);
