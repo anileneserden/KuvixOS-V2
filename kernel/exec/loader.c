@@ -236,7 +236,7 @@ static uint64_t load_elf64_dyn(const uint8_t* file_buf, size_t file_size, const 
     for (uint16_t i = 0; i < ehdr->e_phnum; i++) {
         if (phdr[i].p_type == PT_LOAD) {
             if (phdr[i].p_offset + phdr[i].p_filesz > file_size || phdr[i].p_memsz < phdr[i].p_filesz) {
-                printk("[ELF64-DYN] HATA: gecersiz PT_LOAD segment %u\n", i);
+                serial_printf("[ELF64-DYN] HATA: gecersiz PT_LOAD segment %u\n", i);
                 return 0;
             }
             uint64_t end = phdr[i].p_vaddr + phdr[i].p_memsz;
@@ -246,19 +246,19 @@ static uint64_t load_elf64_dyn(const uint8_t* file_buf, size_t file_size, const 
     }
 
     if (load_count == 0 || max_end == 0) {
-        printk("[ELF64-DYN] HATA: yuklenebilir PT_LOAD yok\n");
+        serial_printf("[ELF64-DYN] HATA: yuklenebilir PT_LOAD yok\n");
         return 0;
     }
 
     uint8_t* raw_mem = (uint8_t*)kmalloc((size_t)max_end + 16);
     if (!raw_mem) {
-        printk("[ELF64-DYN] HATA: %u bayt icin kmalloc basarisiz\n", (unsigned int)max_end);
+        serial_printf("[ELF64-DYN] HATA: %u bayt icin kmalloc basarisiz\n", (unsigned int)max_end);
         return 0;
     }
 
     uint8_t* base = (uint8_t*)(((uintptr_t)raw_mem + 15u) & ~((uintptr_t)15u));
     memset(base, 0, (size_t)max_end);
-    printk("[ELF64-DYN] kmalloc base=%p span=%u\n", (void*)base, (unsigned int)max_end);
+    serial_printf("[ELF64-DYN] kmalloc base=%p span=%u\n", (void*)base, (unsigned int)max_end);
 
     for (uint16_t i = 0; i < ehdr->e_phnum; i++) {
         if (phdr[i].p_type == PT_LOAD) {
@@ -269,8 +269,8 @@ static uint64_t load_elf64_dyn(const uint8_t* file_buf, size_t file_size, const 
             if (phdr[i].p_memsz > phdr[i].p_filesz) {
                 memset(dest + phdr[i].p_filesz, 0, (size_t)(phdr[i].p_memsz - phdr[i].p_filesz));
             }
-            printk("[ELF64-DYN-LOAD] seg=%u dest=%p vaddr=0x%x memsz=%u\n",
-                   i, (void*)dest, (unsigned int)phdr[i].p_vaddr, (unsigned int)phdr[i].p_memsz);
+            serial_printf("[ELF64-DYN-LOAD] seg=%u dest=%p vaddr=0x%x memsz=%u\n",
+                          i, (void*)dest, (unsigned int)phdr[i].p_vaddr, (unsigned int)phdr[i].p_memsz);
         }
     }
 
@@ -303,7 +303,7 @@ static uint64_t load_elf64_dyn(const uint8_t* file_buf, size_t file_size, const 
                         *target = (uint64_t)(uintptr_t)base + (uint64_t)rel->r_addend;
                     }
                 }
-                printk("[ELF64-DYN] %u RELA girdisi islendi\n", (unsigned int)rcount);
+                serial_printf("[ELF64-DYN] %u RELA girdisi islendi\n", (unsigned int)rcount);
             }
         }
     }
@@ -317,8 +317,8 @@ static uint64_t load_elf64_dyn(const uint8_t* file_buf, size_t file_size, const 
     }
 
     if (resolved_entry == 0) {
-        printk("[ELF64-DYN] HATA: giris noktasi ('%s' veya e_entry) bulunamadi\n",
-               entry_symbol ? entry_symbol : "");
+        serial_printf("[ELF64-DYN] HATA: giris noktasi ('%s' veya e_entry) bulunamadi\n",
+                      entry_symbol ? entry_symbol : "");
         return 0;
     }
 
@@ -576,7 +576,10 @@ static uint64_t load_elf_or_binary(const char* filepath) {
     if (!filepath) return 0;
 
     vfs_stat_t st;
-    if (!vfs_stat(filepath, &st) || st.size == 0 || st.size > MAX_ELF_FILE_SIZE) {
+    int stat_ok = vfs_stat(filepath, &st);
+    if (!stat_ok || st.size == 0 || st.size > MAX_ELF_FILE_SIZE) {
+        serial_printf("[ELF-DBG] path='%s' stat_ok=%d size=%u cwd='%s'\n",
+                      filepath, stat_ok, (unsigned int)st.size, vfs_get_cwd());
         printk("[ELF] HATA: gecersiz veya desteklenmeyen dosya boyutu: %s (size=%u)\n",
                filepath, (unsigned int)st.size);
         return 0;
@@ -592,6 +595,7 @@ static uint64_t load_elf_or_binary(const char* filepath) {
     memset(file_buf, 0, alloc_size + 1);
     uint32_t nread = 0;
     if (!vfs_read_all(filepath, file_buf, alloc_size, &nread) || nread == 0) {
+        serial_printf("[ELF-DBG] read_all basarisiz path='%s' nread=%u\n", filepath, nread);
         printk("[ELF] HATA: dosya okunamadi veya bos: %s (nread=%u)\n", filepath, nread);
         kfree(file_buf);
         return 0;
@@ -685,12 +689,12 @@ static uint64_t load_elf_or_binary(const char* filepath) {
             elf64_ehdr_t* ehdr64 = (elf64_ehdr_t*)file_buf;
             uint64_t entry64 = ehdr64->e_entry;
 
-            printk("[ELF64] Algilandi: type=%u machine=%u entry_lo=0x%x phoff_lo=0x%x phnum=%u\n",
-                   ehdr64->e_type,
-                   ehdr64->e_machine,
-                   (uint32_t)entry64,
-                   (uint32_t)ehdr64->e_phoff,
-                   ehdr64->e_phnum);
+            serial_printf("[ELF64] Algilandi: type=%u machine=%u entry_lo=0x%x phoff_lo=0x%x phnum=%u\n",
+                          ehdr64->e_type,
+                          ehdr64->e_machine,
+                          (uint32_t)entry64,
+                          (uint32_t)ehdr64->e_phoff,
+                          ehdr64->e_phnum);
 
             if (ehdr64->e_machine != EM_X86_64) {
                 printk("[ELF64] HATA: desteklenmeyen 64-bit mimari (e_machine=%u)\n", ehdr64->e_machine);
@@ -736,7 +740,7 @@ static uint64_t load_elf_or_binary(const char* filepath) {
                         }
 
                         void* dest = (void*)(uintptr_t)phdr64[i].p_vaddr;
-                        printk("[ELF64-LOAD] seg=%u vaddr=0x%x off=0x%x filesz=%u memsz=%u\n",
+                        serial_printf("[ELF64-LOAD] seg=%u vaddr=0x%x off=0x%x filesz=%u memsz=%u\n",
                                i,
                                (uint32_t)phdr64[i].p_vaddr,
                                (uint32_t)phdr64[i].p_offset,
@@ -774,7 +778,7 @@ static uint64_t load_elf_or_binary(const char* filepath) {
     }
 
     uint8_t* ep = (uint8_t*)(uintptr_t)entry_point;
-    printk("[ELF-EP] entry=0x%x bytes: %x %x %x %x %x %x %x %x\n",
+    serial_printf("[ELF-EP] entry=0x%x bytes: %x %x %x %x %x %x %x %x\n",
            (uint32_t)entry_point, ep[0], ep[1], ep[2], ep[3], ep[4], ep[5], ep[6], ep[7]);
 
     kfree(file_buf);
@@ -991,8 +995,26 @@ static void shell_api_set_color(uint32_t fg, uint32_t bg) {
 
 static int shell_api_spawn(const char* path) {
     if (!path || path[0] == '\0') return -1;
-    load_command_module(path, 0, 0);
-    return 0;
+
+    char resolved[128];
+    if (path[0] == '/') {
+        strncpy(resolved, path, sizeof(resolved) - 1);
+        resolved[sizeof(resolved) - 1] = '\0';
+    } else {
+        /* /bin/<path> kontrolu */
+        size_t pfx_len = 5; /* "/bin/" */
+        size_t plen = strlen(path);
+        if (pfx_len + plen >= sizeof(resolved)) return -1;
+        memcpy(resolved, "/bin/", pfx_len);
+        memcpy(resolved + pfx_len, path, plen + 1);
+    }
+
+    vfs_stat_t st;
+    if (!vfs_stat(resolved, &st)) {
+        return -1;
+    }
+
+    return load_command_module(resolved, 0, 0);
 }
 
 static void shell_api_exit(int code) {
@@ -1130,8 +1152,9 @@ static void register_driver_ops(const char* name, KDF_Operations* ops) {
         printk("[LOADER] RTC sürücüsü için güvenli fallback control fonksiyonu bağlandı!\n");
     }
 
+    int bound_idx = g_driver_count;
     g_driver_count++;
-    try_bind_fb_driver(g_drivers[g_driver_count].name);
+    try_bind_fb_driver(g_drivers[bound_idx].name);
 }
 
 static int kernel_get_driver_value(const char* driver_name, const char* key, char* out_buf, size_t max_size) {
@@ -1396,17 +1419,28 @@ void load_autostart_desktop(const char* cfg_path) {
 
 static CmdAPI g_cmd_api;
 
+static void shell_api_clear(void);
+
 static void cmd_print_wrapper(const char* str) {
     if (str) shell_write_output(str);
 }
 
-void load_command_module(const char* filepath, int argc, char** argv) {
-    if (!filepath) return;
+static void cmd_clear_wrapper(void) {
+    if (fb_console_is_enabled()) {
+        fb_console_clear();
+    }
+}
+
+int load_command_module(const char* filepath, int argc, char** argv) {
+    if (!filepath) return -1;
+
+    serial_printf("[CMD-DBG] path='%s' argc=%d argv0='%s'\n",
+                  filepath, argc, (argv && argc > 0 && argv[0]) ? argv[0] : "(null)");
 
     uint64_t entry_point = (uint64_t)load_elf_or_binary(filepath);
     if (!entry_point) {
         printk("Hata: Komut yuklenemedi veya bulunamadi: %s\n", filepath);
-        return;
+        return -1;
     }
 
     memset(&g_cmd_api, 0, sizeof(CmdAPI));
@@ -1420,11 +1454,15 @@ void load_command_module(const char* filepath, int argc, char** argv) {
     g_cmd_api.load_driver      = load_driver_module_named;
     g_cmd_api.get_cwd          = kernel_get_cwd;
     g_cmd_api.set_cwd          = kernel_set_cwd;
+    g_cmd_api.clear            = cmd_clear_wrapper;
 
     typedef void (*cmd_entry_t)(int, char**, CmdAPI*);
     cmd_entry_t start_cmd = (cmd_entry_t)(uintptr_t)entry_point;
-
+    
+    __asm__ volatile("cli");
     start_cmd(argc, argv, &g_cmd_api);
+    __asm__ volatile("sti");
+    return 0;
 }
 
 void load_user_module(const char* filepath) {
