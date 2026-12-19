@@ -996,7 +996,7 @@ static int shell_api_spawn(const char* path) {
 }
 
 static void shell_api_exit(int code) {
-    printk("[LOADER] Shell cikis kodu: %d\n", code);
+    serial_printf("[LOADER] Shell cikis kodu: %d\n", code);
 }
 
 void load_shell_module(const char* filepath) {
