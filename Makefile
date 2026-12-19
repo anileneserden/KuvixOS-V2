@@ -79,7 +79,7 @@ SRC_C = \
 	lib/shell/shell.c \
 	lib/string/string.c \
 	lib/math.c \
-	lib/sha256.c \
+	lib/sha256.c
 
 OBJS = $(SRC_S:%.S=$(BUILD)/%.o) \
 	   $(SRC_ASM:%.asm=$(BUILD)/%.o) \
@@ -157,7 +157,35 @@ run: iso
 		-device usb-kbd,bus=ehci.0 \
 		-device usb-mouse,bus=ehci.0 \
 		-boot d \
-		-vga std \
+		-net nic,model=e1000 -net user \
+		-rtc base=localtime \
+		-m 256M -serial stdio
+
+# --- Çalıştır (VirtIO-GPU + ISO + disk.img) ---
+run-virtio-gpu: iso
+	@if mountpoint -q "$(LEGACY_KMS_MNT)"; then \
+		echo "⚠️  UYARI: $(LEGACY_KMS_MNT) bağlı! Güvenlik için unmount ediliyor..."; \
+		fusermount -u "$(LEGACY_KMS_MNT)" || true; \
+	fi
+	@if mountpoint -q "$(KMS_MNT)"; then \
+		echo "⚠️  UYARI: $(KMS_MNT) bağlı! Güvenlik için unmount ediliyor..."; \
+		kms -u "$(KMS_MNT)" || fusermount -u "$(KMS_MNT)" || true; \
+	fi
+
+	@if [ -f "$(DISK_IMG)" ]; then \
+		chmod 666 "$(DISK_IMG)"; \
+	fi
+
+	qemu-system-x86_64 -cdrom $(IMAGE) \
+		-drive file=$(DISK_IMG),format=raw,index=0,media=disk \
+		-drive if=none,id=usbstick,file=$(USB_IMG),format=raw \
+		-device usb-ehci,id=ehci \
+		-device usb-storage,drive=usbstick,bus=ehci.0 \
+		-device usb-kbd,bus=ehci.0 \
+		-device usb-mouse,bus=ehci.0 \
+		-boot d \
+		-vga none \
+		-device virtio-gpu-pci,id=vgpu0 \
 		-display sdl,gl=on \
 		-net nic,model=e1000 -net user \
 		-rtc base=localtime \
@@ -191,7 +219,40 @@ run-aio: $(KERNEL)
 		-device usb-storage,drive=usbstick,bus=ehci.0 \
 		-device usb-kbd,bus=ehci.0 \
 		-boot c \
-		-vga std \
+		-net nic,model=e1000 -net user \
+		-rtc base=localtime \
+		-m 512M -serial stdio
+
+# --- Çalıştır (VirtIO-GPU + disk-aio.img) ---
+run-aio-virtio-gpu: $(KERNEL)
+	@if mountpoint -q "$(LEGACY_KMS_MNT)"; then \
+		echo "⚠️  UYARI: $(LEGACY_KMS_MNT) bağlı! Güvenlik için unmount ediliyor..."; \
+		fusermount -u "$(LEGACY_KMS_MNT)" || true; \
+	fi
+	@if mountpoint -q "$(KMS_MNT)"; then \
+		echo "⚠️  UYARI: $(KMS_MNT) bağlı! Güvenlik için unmount ediliyor..."; \
+		kms -u "$(KMS_MNT)" || fusermount -u "$(KMS_MNT)" || true; \
+	fi
+
+	@if [ ! -f "$(AIO_IMG)" ]; then \
+		echo "❌ HATA: $(AIO_IMG) bulunamadı!"; \
+		exit 1; \
+	fi
+	@if [ ! -f "$(USB_IMG)" ]; then \
+		echo "❌ HATA: $(USB_IMG) bulunamadı!"; \
+		exit 1; \
+	fi
+	@chmod 666 "$(AIO_IMG)"
+
+	qemu-system-x86_64 \
+		-drive file=$(AIO_IMG),format=raw,index=0,media=disk \
+		-drive if=none,id=usbstick,file=$(USB_IMG),format=raw \
+		-device usb-ehci,id=ehci \
+		-device usb-storage,drive=usbstick,bus=ehci.0 \
+		-device usb-kbd,bus=ehci.0 \
+		-boot c \
+		-vga none \
+		-device virtio-gpu-pci,id=vgpu0 \
 		-display sdl,gl=on \
 		-net nic,model=e1000 -net user \
 		-rtc base=localtime \
@@ -200,4 +261,4 @@ run-aio: $(KERNEL)
 clean:
 	rm -rf $(BUILD) $(ISO) $(IMAGE)
 
-.PHONY: all iso install-kernel-aio run run-aio clean
+.PHONY: all iso install-kernel-aio run run-virtio-gpu run-aio run-aio-virtio-gpu clean

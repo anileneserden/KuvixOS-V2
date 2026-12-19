@@ -360,49 +360,8 @@ static void shell_cmd_clear(void* u) {
 // Prompt
 // ------------------------------------------------------------
 void shell_print_prompt(void) {
-    user_session_t* session = session_get_current();
-    uint32_t current_uid = session ? session->uid : 1;
-
-    const char* active_user = (session && session->username[0]) ? session->username : g_username;
-    const char* cwd = vfs_get_cwd();
-    const char* home_dir = (session && session->home_dir[0]) ? session->home_dir : "/home/anil";
-    int home_len = strlen(home_dir);
-
-    char prompt_buf[192];
-    prompt_buf[0] = '\0';
-    strncat(prompt_buf, active_user, sizeof(prompt_buf) - 1);
-    strncat(prompt_buf, "@", sizeof(prompt_buf) - strlen(prompt_buf) - 1);
-    strncat(prompt_buf, g_hostname, sizeof(prompt_buf) - strlen(prompt_buf) - 1);
-    strncat(prompt_buf, ":", sizeof(prompt_buf) - strlen(prompt_buf) - 1);
-
-    if (strcmp(cwd, home_dir) == 0 || (strncmp(cwd, home_dir, home_len) == 0 && cwd[home_len] == '\0')) {
-        strncat(prompt_buf, "~", sizeof(prompt_buf) - strlen(prompt_buf) - 1);
-    } else if (strncmp(cwd, home_dir, home_len) == 0 && cwd[home_len] == '/') {
-        if (cwd[home_len + 1] == '\0') {
-            strncat(prompt_buf, "~", sizeof(prompt_buf) - strlen(prompt_buf) - 1);
-        } else {
-            strncat(prompt_buf, "~", sizeof(prompt_buf) - strlen(prompt_buf) - 1);
-            strncat(prompt_buf, cwd + home_len, sizeof(prompt_buf) - strlen(prompt_buf) - 1);
-        }
-    } else {
-        strncat(prompt_buf, cwd, sizeof(prompt_buf) - strlen(prompt_buf) - 1);
-    }
-
-    strncat(prompt_buf, (current_uid == 0) ? "# " : "$ ", sizeof(prompt_buf) - strlen(prompt_buf) - 1);
-
-    if (g_ttf_loaded) {
-        shell_ttf_draw_string(prompt_buf, 0x00FFFFFF);
-        return;
-    }
-
-    if (g_use_gfx_fallback) {
-        shell_gfx_draw_string(prompt_buf, 0x00FFFFFF);
-        return;
-    }
-
-    fb_console_set_color(0x00FFFFFF, 0x00000000);
-    printk("%s", prompt_buf);
-    g_dirty = 1;
+    /* Prompt sorumlulugu harici kabuga (/bin/ksh) devredildi. */
+    (void)session_get_current();
 }
 
 // ------------------------------------------------------------
@@ -518,40 +477,10 @@ void shell_init(void) {
     commands_set_output(shell_cmd_out, NULL);
     commands_set_clear(shell_cmd_clear, NULL);
 
-    shell_load_font_from_config();
-
-    if (g_ttf_loaded) {
-        fb_clear(0x00000000);
-        g_ttf_cursor_x = SHELL_TTF_LEFT_X;
-        g_ttf_baseline_y = SHELL_TTF_TOP_Y;
-
-        shell_ttf_draw_string_nopresent("KuvixOS Shell V2 Hazir!\nKomutlar icin 'help' yazabilirsiniz.\n\n", 0x00FFFFFF);
-        g_len = 0;
-        g_line[0] = 0;
-        shell_print_prompt();
-        g_dirty = 0;
-        return;
-    }
-
-    if (g_use_gfx_fallback) {
-        shell_gfx_draw_string("KuvixOS Shell V2 Hazir!\nKomutlar icin 'help' yazabilirsiniz.\n\n", 0x00FFFFFF);
-        g_len = 0;
-        g_line[0] = 0;
-        shell_print_prompt();
-        g_dirty = 0;
-        return;
-    }
-
-    fb_console_clear();
-
-    printk("KuvixOS Shell V2 Hazir!\n");
-    printk("Komutlar icin 'help' yazabilirsiniz.\n\n");
-
+    g_ttf_loaded = 0;
+    g_use_gfx_fallback = 0;
     g_len = 0;
     g_line[0] = 0;
-
-    shell_print_prompt();
-    fb_console_flush();
     g_dirty = 0;
 }
 
@@ -576,9 +505,9 @@ void shell_handle_scancode(uint16_t ev) {
 
 void shell_handle_char(char c) {
     if (!c) return;
-    
+
     if (c == '\n' || c == '\r') {
-        g_line[g_len] = 0;
+        g_line[g_len] = '\0';
         echo_newline();
 
         if (g_len > 0) {
@@ -604,6 +533,12 @@ void shell_handle_char(char c) {
             }
 
             if (argc > 0) {
+                static const char* const search_dirs[] = {
+                    "/bin/",
+                    "/usr/bin/",
+                    "/sys/bin/"
+                };
+
                 char bin_path[128];
                 int found = 0;
                 vfs_stat_t st;
@@ -611,32 +546,21 @@ void shell_handle_char(char c) {
                 if (argv[0][0] == '/') {
                     strncpy(bin_path, argv[0], sizeof(bin_path) - 1);
                     bin_path[sizeof(bin_path) - 1] = '\0';
-
                     if (vfs_stat(bin_path, &st) && st.type == VFS_T_FILE) {
                         found = 1;
                     }
                 } else {
-                    strncpy(bin_path, "/bin/", sizeof(bin_path) - 1);
-                    bin_path[sizeof(bin_path) - 1] = '\0';
-                    strncat(bin_path, argv[0], sizeof(bin_path) - strlen(bin_path) - 1);
+                    for (size_t i = 0; i < sizeof(search_dirs) / sizeof(search_dirs[0]); i++) {
+                        size_t dlen = strlen(search_dirs[i]);
+                        size_t nlen = strlen(argv[0]);
+                        if (dlen + nlen + 1 >= sizeof(bin_path)) continue;
 
-                    if (vfs_stat(bin_path, &st) && st.type == VFS_T_FILE) {
-                        found = 1;
-                    } else {
-                        strncpy(bin_path, "/usr/bin/", sizeof(bin_path) - 1);
-                        bin_path[sizeof(bin_path) - 1] = '\0';
-                        strncat(bin_path, argv[0], sizeof(bin_path) - strlen(bin_path) - 1);
+                        memcpy(bin_path, search_dirs[i], dlen);
+                        memcpy(bin_path + dlen, argv[0], nlen + 1);
 
                         if (vfs_stat(bin_path, &st) && st.type == VFS_T_FILE) {
                             found = 1;
-                        } else {
-                            strncpy(bin_path, "/sys/bin/", sizeof(bin_path) - 1);
-                            bin_path[sizeof(bin_path) - 1] = '\0';
-                            strncat(bin_path, argv[0], sizeof(bin_path) - strlen(bin_path) - 1);
-
-                            if (vfs_stat(bin_path, &st) && st.type == VFS_T_FILE) {
-                                found = 1;
-                            }
+                            break;
                         }
                     }
                 }
@@ -650,29 +574,23 @@ void shell_handle_char(char c) {
         }
 
         g_len = 0;
-        g_line[0] = 0;
-
-        if (session_is_logged_in()) {
-            shell_print_prompt();
-        }
+        g_line[0] = '\0';
         return;
     }
 
     if (c == '\b' || (uint8_t)c == 8 || (uint8_t)c == 127) {
         if (g_len > 0) {
             g_len--;
-            g_line[g_len] = 0;
+            g_line[g_len] = '\0';
             echo_backspace();
         }
         return;
     }
 
     uint8_t uc = (uint8_t)c;
-    if (uc >= 32) {
-        if (g_len < (int)sizeof(g_line) - 1) {
-            g_line[g_len++] = (char)uc;
-            g_line[g_len] = 0;
-            echo_char(uc);
-        }
+    if (uc >= 32 && g_len < (int)sizeof(g_line) - 1) {
+        g_line[g_len++] = (char)uc;
+        g_line[g_len] = '\0';
+        echo_char(uc);
     }
 }

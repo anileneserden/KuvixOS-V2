@@ -1,4 +1,3 @@
-// kernel/kmain.c
 #include <stdint.h>
 #include <stddef.h>
 
@@ -20,6 +19,7 @@
 #include <kernel/fs/fs_init.h>
 #include <kernel/fs/vfs.h>
 #include <lib/shell.h>
+#include <lib/string.h>
 #include <kernel/exec/loader.h>
 
 #define MB2_BOOT_MAGIC 0x36D76289U
@@ -49,6 +49,78 @@ extern uint8_t _end;
 
 static inline uintptr_t align_up(uintptr_t x, uintptr_t align) {
     return (x + (align - 1u)) & ~(align - 1u);
+}
+
+static void trim_line(char* s) {
+    if (!s) return;
+    size_t len = strlen(s);
+    while (len > 0 && (s[len - 1] == '\n' || s[len - 1] == '\r' || s[len - 1] == ' ' || s[len - 1] == '\t')) {
+        s[len - 1] = '\0';
+        len--;
+    }
+}
+
+static char* skip_ws(char* s) {
+    while (*s == ' ' || *s == '\t') s++;
+    return s;
+}
+
+static int parse_session_shell_path(const char* cfg_path, char* out_path, size_t out_size) {
+    if (!cfg_path || !out_path || out_size == 0) return 0;
+    out_path[0] = '\0';
+
+    vfs_stat_t st;
+    if (!vfs_stat(cfg_path, &st) || st.size == 0) {
+        return 0;
+    }
+
+    char* buf = (char*)kmalloc(st.size + 2);
+    if (!buf) return 0;
+
+    uint32_t nread = 0;
+    if (!vfs_read_all(cfg_path, buf, st.size + 1, &nread) || nread == 0) {
+        kfree(buf);
+        return 0;
+    }
+    buf[nread] = '\0';
+
+    int found = 0;
+    char* line = buf;
+    while (*line != '\0') {
+        char* next = line;
+        while (*next != '\0' && *next != '\n') next++;
+        if (*next == '\n') {
+            *next = '\0';
+            next++;
+        }
+
+        trim_line(line);
+        char* entry = skip_ws(line);
+        if (*entry != '\0' && *entry != '#') {
+            char* eq = entry;
+            while (*eq != '\0' && *eq != '=') eq++;
+            if (*eq == '=') {
+                *eq = '\0';
+                char* key = skip_ws(entry);
+                char* val = skip_ws(eq + 1);
+                trim_line(key);
+                trim_line(val);
+
+                if (strcmp(key, "shell") == 0 && *val != '\0') {
+                    size_t len = strlen(val);
+                    if (len >= out_size) len = out_size - 1;
+                    memcpy(out_path, val, len);
+                    out_path[len] = '\0';
+                    found = 1;
+                    break;
+                }
+            }
+        }
+        line = next;
+    }
+
+    kfree(buf);
+    return found;
 }
 
 static void init_memory_subsystem(void) {
@@ -121,6 +193,14 @@ static void init_user_session_and_shell(void) {
 
     os_init();
     session_init();
+
+    char shell_path[128];
+    if (parse_session_shell_path("/sys/configs/autostart/session.cfg", shell_path, sizeof(shell_path))) {
+        printk("[SESSION] shell=%s yukleniyor...\n", shell_path);
+        load_shell_module(shell_path);
+        return;
+    }
+
     load_autostart_desktop("/sys/configs/autostart/session.cfg");
 }
 
@@ -146,7 +226,6 @@ static void run_main_loop(driver_read_fn ehci_read_char) {
             }
         }
 
-        shell_tick();
         asm volatile("pause");
     }
 }

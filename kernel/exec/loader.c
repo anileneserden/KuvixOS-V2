@@ -7,10 +7,12 @@
 #include <kernel/drivers/video/fb.h>
 #include <kernel/fs/vfs.h>
 #include <kernel/memory/kmalloc.h>
+#include <init/session.h>
 #include <lib/string.h>
 #include <kernel/printk.h>
 #include <kernel/drivers/video/gfx.h>
 #include <kernel/fs/kvxfs.h>
+#include <kernel/serial.h>
 #include <arch/x86/io.h>
 
 #include <kernel/drivers/pci.h>
@@ -95,6 +97,233 @@ typedef struct {
 } __attribute__((packed)) elf64_phdr_t;
 
 #define PT_LOAD 1
+#define PT_DYNAMIC        2
+#define SHT_SYMTAB        2
+#define SHT_DYNSYM        11
+
+#define DT_NULL           0
+#define DT_STRTAB         5
+#define DT_SYMTAB         6
+#define DT_RELA           7
+#define DT_RELASZ         8
+#define DT_RELAENT        9
+#define DT_STRSZ          10
+#define DT_SYMENT         11
+
+#define R_X86_64_RELATIVE 8
+#define ELF64_R_TYPE(i)   ((i) & 0xffffffffU)
+
+typedef struct {
+    int64_t  d_tag;
+    uint64_t d_val;
+} __attribute__((packed)) elf64_dyn_t;
+
+typedef struct {
+    uint64_t r_offset;
+    uint64_t r_info;
+    int64_t  r_addend;
+} __attribute__((packed)) elf64_rela_t;
+
+typedef struct {
+    uint32_t st_name;
+    uint8_t  st_info;
+    uint8_t  st_other;
+    uint16_t st_shndx;
+    uint64_t st_value;
+    uint64_t st_size;
+} __attribute__((packed)) elf64_sym_t;
+
+typedef struct {
+    uint32_t sh_name;
+    uint32_t sh_type;
+    uint64_t sh_flags;
+    uint64_t sh_addr;
+    uint64_t sh_offset;
+    uint64_t sh_size;
+    uint32_t sh_link;
+    uint32_t sh_info;
+    uint64_t sh_addralign;
+    uint64_t sh_entsize;
+} __attribute__((packed)) elf64_shdr_t;
+
+static uint8_t* vaddr_to_ptr(uint8_t* base, uint64_t vaddr) {
+    return base + (size_t)vaddr;
+}
+
+static uint64_t resolve_elf64_symbol(const uint8_t* file_buf, size_t file_size,
+                                     uint8_t* base, const char* target_name) {
+    if (!file_buf || !base || !target_name) return 0;
+    const elf64_ehdr_t* ehdr = (const elf64_ehdr_t*)file_buf;
+
+    if (ehdr->e_shoff != 0 && ehdr->e_shnum != 0 &&
+        ehdr->e_shoff + (uint64_t)ehdr->e_shnum * sizeof(elf64_shdr_t) <= file_size) {
+        const elf64_shdr_t* shdrs = (const elf64_shdr_t*)(file_buf + ehdr->e_shoff);
+
+        for (uint16_t i = 0; i < ehdr->e_shnum; i++) {
+            if (shdrs[i].sh_type == SHT_DYNSYM || shdrs[i].sh_type == SHT_SYMTAB) {
+                if (shdrs[i].sh_entsize < sizeof(elf64_sym_t)) continue;
+                if (shdrs[i].sh_offset + shdrs[i].sh_size > file_size) continue;
+                if (shdrs[i].sh_link >= ehdr->e_shnum) continue;
+
+                const elf64_shdr_t* str_sh = &shdrs[shdrs[i].sh_link];
+                if (str_sh->sh_offset + str_sh->sh_size > file_size) continue;
+
+                const char* strtab = (const char*)(file_buf + str_sh->sh_offset);
+                size_t sym_count = (size_t)(shdrs[i].sh_size / shdrs[i].sh_entsize);
+                const uint8_t* sym_base = file_buf + shdrs[i].sh_offset;
+
+                for (size_t s = 0; s < sym_count; s++) {
+                    const elf64_sym_t* sym = (const elf64_sym_t*)(sym_base + s * shdrs[i].sh_entsize);
+                    if (sym->st_name >= str_sh->sh_size) continue;
+                    if (sym->st_value == 0) continue;
+                    if (strcmp(strtab + sym->st_name, target_name) == 0) {
+                        return (uint64_t)(uintptr_t)(base + (size_t)sym->st_value);
+                    }
+                }
+            }
+        }
+    }
+
+    if (ehdr->e_phoff != 0 && ehdr->e_phnum != 0 &&
+        ehdr->e_phoff + (uint64_t)ehdr->e_phnum * sizeof(elf64_phdr_t) <= file_size) {
+        const elf64_phdr_t* phdrs = (const elf64_phdr_t*)(file_buf + ehdr->e_phoff);
+        for (uint16_t i = 0; i < ehdr->e_phnum; i++) {
+            if (phdrs[i].p_type == PT_DYNAMIC &&
+                phdrs[i].p_offset + phdrs[i].p_filesz <= file_size) {
+                const elf64_dyn_t* dyn = (const elf64_dyn_t*)(file_buf + phdrs[i].p_offset);
+                size_t count = (size_t)(phdrs[i].p_filesz / sizeof(elf64_dyn_t));
+
+                uint64_t symtab_vaddr = 0;
+                uint64_t strtab_vaddr = 0;
+                uint64_t strsz = 0;
+                uint64_t syment = sizeof(elf64_sym_t);
+
+                for (size_t d = 0; d < count; d++) {
+                    if (dyn[d].d_tag == DT_NULL) break;
+                    if (dyn[d].d_tag == DT_SYMTAB) symtab_vaddr = dyn[d].d_val;
+                    else if (dyn[d].d_tag == DT_STRTAB) strtab_vaddr = dyn[d].d_val;
+                    else if (dyn[d].d_tag == DT_STRSZ) strsz = dyn[d].d_val;
+                    else if (dyn[d].d_tag == DT_SYMENT && dyn[d].d_val >= sizeof(elf64_sym_t)) {
+                        syment = dyn[d].d_val;
+                    }
+                }
+
+                if (symtab_vaddr != 0 && strtab_vaddr != 0 && strsz > 0) {
+                    const uint8_t* sym_ptr = vaddr_to_ptr(base, symtab_vaddr);
+                    const char* str_ptr = (const char*)vaddr_to_ptr(base, strtab_vaddr);
+                    for (size_t s = 0; s < 256; s++) {
+                        const elf64_sym_t* sym = (const elf64_sym_t*)(sym_ptr + s * (size_t)syment);
+                        if (sym->st_name < strsz && sym->st_value != 0 &&
+                            strcmp(str_ptr + sym->st_name, target_name) == 0) {
+                            return (uint64_t)(uintptr_t)(base + (size_t)sym->st_value);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return 0;
+}
+
+static uint64_t load_elf64_dyn(const uint8_t* file_buf, size_t file_size, const char* entry_symbol) {
+    const elf64_ehdr_t* ehdr = (const elf64_ehdr_t*)file_buf;
+    const elf64_phdr_t* phdr = (const elf64_phdr_t*)(file_buf + ehdr->e_phoff);
+
+    uint64_t max_end = 0;
+    int load_count = 0;
+
+    for (uint16_t i = 0; i < ehdr->e_phnum; i++) {
+        if (phdr[i].p_type == PT_LOAD) {
+            if (phdr[i].p_offset + phdr[i].p_filesz > file_size || phdr[i].p_memsz < phdr[i].p_filesz) {
+                printk("[ELF64-DYN] HATA: gecersiz PT_LOAD segment %u\n", i);
+                return 0;
+            }
+            uint64_t end = phdr[i].p_vaddr + phdr[i].p_memsz;
+            if (end > max_end) max_end = end;
+            load_count++;
+        }
+    }
+
+    if (load_count == 0 || max_end == 0) {
+        printk("[ELF64-DYN] HATA: yuklenebilir PT_LOAD yok\n");
+        return 0;
+    }
+
+    uint8_t* raw_mem = (uint8_t*)kmalloc((size_t)max_end + 16);
+    if (!raw_mem) {
+        printk("[ELF64-DYN] HATA: %u bayt icin kmalloc basarisiz\n", (unsigned int)max_end);
+        return 0;
+    }
+
+    uint8_t* base = (uint8_t*)(((uintptr_t)raw_mem + 15u) & ~((uintptr_t)15u));
+    memset(base, 0, (size_t)max_end);
+    printk("[ELF64-DYN] kmalloc base=%p span=%u\n", (void*)base, (unsigned int)max_end);
+
+    for (uint16_t i = 0; i < ehdr->e_phnum; i++) {
+        if (phdr[i].p_type == PT_LOAD) {
+            uint8_t* dest = vaddr_to_ptr(base, phdr[i].p_vaddr);
+            if (phdr[i].p_filesz > 0) {
+                memcpy(dest, file_buf + phdr[i].p_offset, (size_t)phdr[i].p_filesz);
+            }
+            if (phdr[i].p_memsz > phdr[i].p_filesz) {
+                memset(dest + phdr[i].p_filesz, 0, (size_t)(phdr[i].p_memsz - phdr[i].p_filesz));
+            }
+            printk("[ELF64-DYN-LOAD] seg=%u dest=%p vaddr=0x%x memsz=%u\n",
+                   i, (void*)dest, (unsigned int)phdr[i].p_vaddr, (unsigned int)phdr[i].p_memsz);
+        }
+    }
+
+    for (uint16_t i = 0; i < ehdr->e_phnum; i++) {
+        if (phdr[i].p_type == PT_DYNAMIC &&
+            phdr[i].p_offset + phdr[i].p_filesz <= file_size) {
+            const elf64_dyn_t* dyn = (const elf64_dyn_t*)(file_buf + phdr[i].p_offset);
+            size_t dcount = (size_t)(phdr[i].p_filesz / sizeof(elf64_dyn_t));
+
+            uint64_t rela_vaddr = 0;
+            uint64_t relasz = 0;
+            uint64_t relaent = sizeof(elf64_rela_t);
+
+            for (size_t d = 0; d < dcount; d++) {
+                if (dyn[d].d_tag == DT_NULL) break;
+                if (dyn[d].d_tag == DT_RELA) rela_vaddr = dyn[d].d_val;
+                else if (dyn[d].d_tag == DT_RELASZ) relasz = dyn[d].d_val;
+                else if (dyn[d].d_tag == DT_RELAENT && dyn[d].d_val >= sizeof(elf64_rela_t)) {
+                    relaent = dyn[d].d_val;
+                }
+            }
+
+            if (rela_vaddr != 0 && relasz > 0) {
+                const uint8_t* rela_ptr = vaddr_to_ptr(base, rela_vaddr);
+                size_t rcount = (size_t)(relasz / relaent);
+                for (size_t r = 0; r < rcount; r++) {
+                    const elf64_rela_t* rel = (const elf64_rela_t*)(rela_ptr + r * (size_t)relaent);
+                    if (ELF64_R_TYPE(rel->r_info) == R_X86_64_RELATIVE) {
+                        uint64_t* target = (uint64_t*)vaddr_to_ptr(base, rel->r_offset);
+                        *target = (uint64_t)(uintptr_t)base + (uint64_t)rel->r_addend;
+                    }
+                }
+                printk("[ELF64-DYN] %u RELA girdisi islendi\n", (unsigned int)rcount);
+            }
+        }
+    }
+
+    uint64_t resolved_entry = 0;
+    if (entry_symbol && entry_symbol[0] != '\0') {
+        resolved_entry = resolve_elf64_symbol(file_buf, file_size, base, entry_symbol);
+    }
+    if (resolved_entry == 0 && ehdr->e_entry != 0) {
+        resolved_entry = (uint64_t)(uintptr_t)(base + (size_t)ehdr->e_entry);
+    }
+
+    if (resolved_entry == 0) {
+        printk("[ELF64-DYN] HATA: giris noktasi ('%s' veya e_entry) bulunamadi\n",
+               entry_symbol ? entry_symbol : "");
+        return 0;
+    }
+
+    return resolved_entry;
+}
 
 #pragma pack(push, 1)
 typedef struct {
@@ -105,6 +334,7 @@ typedef struct {
 // İleri bildirimler (Forward Declarations)
 void load_desktop_module(const char* filepath);
 void load_login_module(const char* filepath);
+void load_shell_module(const char* filepath);
 int load_driver_module_named(const char* name, const char* filepath);
 
 // --- ORTAK KERNEL WRAPPER'LARI ---
@@ -481,49 +711,57 @@ static uint64_t load_elf_or_binary(const char* filepath) {
                 return 0;
             }
 
-            elf64_phdr_t* phdr64 = (elf64_phdr_t*)(file_buf + ehdr64->e_phoff);
-            int loaded_segments = 0;
-
-            for (uint16_t i = 0; i < ehdr64->e_phnum; i++) {
-                if (phdr64[i].p_type == PT_LOAD) {
-                    if (phdr64[i].p_offset + phdr64[i].p_filesz > nread) {
-                        printk("[ELF64] HATA: segment %u dosya boyutunu asiyor\n", i);
-                        kfree(file_buf);
-                        return 0;
-                    }
-
-                    if (phdr64[i].p_memsz < phdr64[i].p_filesz) {
-                        printk("[ELF64] HATA: segment %u memsz < filesz\n", i);
-                        kfree(file_buf);
-                        return 0;
-                    }
-
-                    void* dest = (void*)(uintptr_t)phdr64[i].p_vaddr;
-                    printk("[ELF64-LOAD] seg=%u vaddr=0x%x off=0x%x filesz=%u memsz=%u\n",
-                           i,
-                           (uint32_t)phdr64[i].p_vaddr,
-                           (uint32_t)phdr64[i].p_offset,
-                           (uint32_t)phdr64[i].p_filesz,
-                           (uint32_t)phdr64[i].p_memsz);
-
-                    if (phdr64[i].p_filesz > 0) {
-                        memcpy(dest, file_buf + phdr64[i].p_offset, (size_t)phdr64[i].p_filesz);
-                    }
-                    if (phdr64[i].p_memsz > phdr64[i].p_filesz) {
-                        memset((uint8_t*)dest + phdr64[i].p_filesz, 0,
-                               (size_t)(phdr64[i].p_memsz - phdr64[i].p_filesz));
-                    }
-                    loaded_segments++;
+            if (ehdr64->e_type == ET_DYN) {
+                entry_point = load_elf64_dyn(file_buf, nread, "driver_init");
+                if (entry_point == 0) {
+                    kfree(file_buf);
+                    return 0;
                 }
-            }
+            } else {
+                elf64_phdr_t* phdr64 = (elf64_phdr_t*)(file_buf + ehdr64->e_phoff);
+                int loaded_segments = 0;
 
-            if (loaded_segments == 0 || entry64 == 0) {
-                printk("[ELF64] HATA: yuklenen PT_LOAD yok veya entry=0x%x\n", (uint32_t)entry64);
-                kfree(file_buf);
-                return 0;
-            }
+                for (uint16_t i = 0; i < ehdr64->e_phnum; i++) {
+                    if (phdr64[i].p_type == PT_LOAD) {
+                        if (phdr64[i].p_offset + phdr64[i].p_filesz > nread) {
+                            printk("[ELF64] HATA: segment %u dosya boyutunu asiyor\n", i);
+                            kfree(file_buf);
+                            return 0;
+                        }
 
-            entry_point = entry64;
+                        if (phdr64[i].p_memsz < phdr64[i].p_filesz) {
+                            printk("[ELF64] HATA: segment %u memsz < filesz\n", i);
+                            kfree(file_buf);
+                            return 0;
+                        }
+
+                        void* dest = (void*)(uintptr_t)phdr64[i].p_vaddr;
+                        printk("[ELF64-LOAD] seg=%u vaddr=0x%x off=0x%x filesz=%u memsz=%u\n",
+                               i,
+                               (uint32_t)phdr64[i].p_vaddr,
+                               (uint32_t)phdr64[i].p_offset,
+                               (uint32_t)phdr64[i].p_filesz,
+                               (uint32_t)phdr64[i].p_memsz);
+
+                        if (phdr64[i].p_filesz > 0) {
+                            memcpy(dest, file_buf + phdr64[i].p_offset, (size_t)phdr64[i].p_filesz);
+                        }
+                        if (phdr64[i].p_memsz > phdr64[i].p_filesz) {
+                            memset((uint8_t*)dest + phdr64[i].p_filesz, 0,
+                                   (size_t)(phdr64[i].p_memsz - phdr64[i].p_filesz));
+                        }
+                        loaded_segments++;
+                    }
+                }
+
+                if (loaded_segments == 0 || entry64 == 0) {
+                    printk("[ELF64] HATA: yuklenen PT_LOAD yok veya entry=0x%x\n", (uint32_t)entry64);
+                    kfree(file_buf);
+                    return 0;
+                }
+
+                entry_point = entry64;
+            }
         } else {
             printk("[ELF] HATA: bilinmeyen EI_CLASS=%u (%s)\n", elf_class, filepath);
             kfree(file_buf);
@@ -593,7 +831,7 @@ void load_desktop_module(const char* filepath) {
     if (!filepath) return;
     printk("[LOADER] Desktop yukleniyor: %s\n", filepath);
 
-    uint64_t entry_point = (uint64_t)load_elf_or_binary(filepath);
+    uint64_t entry_point = load_elf_or_binary(filepath);
     if (!entry_point) {
         printk("[LOADER] Hata: Desktop yuklenemedi!\n");
         return;
@@ -675,6 +913,129 @@ void load_login_module(const char* filepath) {
     printk("[LOADER] Login ekrani sonlandirildi.\n");
 }
 
+// --- 3. KABUK YÜKLEYİCİ (/bin/ksh) ---
+typedef struct {
+    uint32_t abi_version;
+    const char* user;
+    const char* hostname;
+    const char* cwd;
+
+    void (*write)(const char* s);
+    void (*write_len)(const char* buf, size_t len);
+    int  (*read_char)(char* out_ch);
+    void (*flush)(void);
+    void (*clear)(void);
+    void (*set_color)(uint32_t fg, uint32_t bg);
+    int  (*spawn)(const char* path);
+    void (*exit_shell)(int code);
+} loader_shell_api_t;
+
+static loader_shell_api_t g_shell_api;
+
+static void shell_api_write(const char* s) {
+    if (!s) return;
+    if (fb_console_is_enabled()) {
+        fb_console_write_utf8(s);
+    } else {
+        shell_write_output(s);
+    }
+}
+
+static void shell_api_write_len(const char* buf, size_t len) {
+    if (!buf || len == 0) return;
+    for (size_t i = 0; i < len; i++) {
+        if (fb_console_is_enabled()) {
+            fb_console_putc(buf[i]);
+        } else {
+            char tmp[2] = { buf[i], '\0' };
+            shell_write_output(tmp);
+        }
+    }
+}
+
+static int shell_api_read_char(char* out_ch) {
+    if (!out_ch) return 0;
+    typedef int (*drv_read_fn)(void* buffer, uint32_t size);
+    drv_read_fn ehci_read = (drv_read_fn)(uintptr_t)getDriverFunction("ehci", "read");
+    if (!ehci_read) {
+        ehci_read = (drv_read_fn)(uintptr_t)getDriverFunction("ehci", "read_char");
+    }
+    if (!ehci_read) return 0;
+
+    char ch = 0;
+    int rc = ehci_read(&ch, 1u);
+    if (rc > 0 && ch != 0) {
+        *out_ch = ch;
+        return 1;
+    }
+    return 0;
+}
+
+static void shell_api_flush(void) {
+    if (fb_console_is_enabled()) {
+        fb_console_flush();
+    }
+}
+
+static void shell_api_clear(void) {
+    if (fb_console_is_enabled()) {
+        fb_console_clear();
+    }
+}
+
+static void shell_api_set_color(uint32_t fg, uint32_t bg) {
+    if (fb_console_is_enabled()) {
+        fb_console_set_color(fg, bg);
+    }
+}
+
+static int shell_api_spawn(const char* path) {
+    if (!path || path[0] == '\0') return -1;
+    load_command_module(path, 0, 0);
+    return 0;
+}
+
+static void shell_api_exit(int code) {
+    printk("[LOADER] Shell cikis kodu: %d\n", code);
+}
+
+void load_shell_module(const char* filepath) {
+    if (!filepath) return;
+    printk("[LOADER] Shell yukleniyor: %s\n", filepath);
+
+    uint64_t entry_point = load_elf_or_binary(filepath);
+    if (!entry_point) {
+        printk("[LOADER] Hata: Shell yuklenemedi: %s\n", filepath);
+        return;
+    }
+
+    const user_session_t* sess = session_get_current();
+    const char* cwd = vfs_get_cwd();
+
+    memset(&g_shell_api, 0, sizeof(loader_shell_api_t));
+    g_shell_api.abi_version = 1U;
+    g_shell_api.user        = (sess && sess->username[0]) ? sess->username : "anil";
+    g_shell_api.hostname    = "kuvix";
+    g_shell_api.cwd         = (cwd && cwd[0]) ? cwd : "/home/anil";
+    g_shell_api.write       = shell_api_write;
+    g_shell_api.write_len   = shell_api_write_len;
+    g_shell_api.read_char   = shell_api_read_char;
+    g_shell_api.flush       = shell_api_flush;
+    g_shell_api.clear       = shell_api_clear;
+    g_shell_api.set_color   = shell_api_set_color;
+    g_shell_api.spawn       = shell_api_spawn;
+    g_shell_api.exit_shell  = shell_api_exit;
+
+    fb_console_set_enabled(true);
+    fb_console_flush();
+
+    typedef void (*shell_entry_t)(loader_shell_api_t*);
+    shell_entry_t start_shell = (shell_entry_t)(uintptr_t)entry_point;
+    start_shell(&g_shell_api);
+
+    printk("[LOADER] Shell sonlandirildi.\n");
+}
+
 // --- SÜRÜCÜ KAYIT VE YÖNETİM SİSTEMİ ---
 #define MAX_LOADED_DRIVERS 16
 
@@ -707,6 +1068,48 @@ static int rtc_fallback_control(const char* command, void* arg, uint32_t arg_siz
     return -1;
 }
 
+typedef struct {
+    uint32_t width;
+    uint32_t height;
+    uint32_t pitch;
+    uint32_t bpp;
+    uint32_t fb_addr;
+} loader_fb_info_t;
+
+typedef int (*fb_driver_control_fn_t)(const char* command, void* arg, uint32_t arg_size);
+static fb_driver_control_fn_t g_fb_driver_ctrl = 0;
+
+static void loader_fb_present_hook(int x, int y, int w, int h) {
+    if (!g_fb_driver_ctrl) return;
+    uint32_t rect[4] = {
+        (x > 0) ? (uint32_t)x : 0U,
+        (y > 0) ? (uint32_t)y : 0U,
+        (w > 0) ? (uint32_t)w : 0U,
+        (h > 0) ? (uint32_t)h : 0U
+    };
+    g_fb_driver_ctrl("flush", rect, sizeof(rect));
+}
+
+static void try_bind_fb_driver(const char* name) {
+    if (!name) return;
+    fb_driver_control_fn_t ctrl =
+        (fb_driver_control_fn_t)(uintptr_t)getDriverFunction(name, "control");
+    if (!ctrl) return;
+
+    loader_fb_info_t info;
+    memset(&info, 0, sizeof(info));
+    if (ctrl("get_fb_info", &info, sizeof(info)) == 0 &&
+        info.fb_addr != 0 && info.width > 0 && info.height > 0) {
+        g_fb_driver_ctrl = ctrl;
+        fb_rebind_surface((uintptr_t)info.fb_addr, info.width, info.height, info.pitch);
+        fb_set_present_hook(loader_fb_present_hook);
+        fb_clear(0x00000000);
+        fb_present();
+        printk("[LOADER] Grafik backend baglandi (%s): %ux%u pitch=%u fb=0x%x\n",
+               name, info.width, info.height, info.pitch, info.fb_addr);
+    }
+}
+
 static void register_driver_ops(const char* name, KDF_Operations* ops) {
     if (!name || !ops || g_driver_count >= MAX_LOADED_DRIVERS) return;
 
@@ -728,6 +1131,7 @@ static void register_driver_ops(const char* name, KDF_Operations* ops) {
     }
 
     g_driver_count++;
+    try_bind_fb_driver(g_drivers[g_driver_count].name);
 }
 
 static int kernel_get_driver_value(const char* driver_name, const char* key, char* out_buf, size_t max_size) {
@@ -782,7 +1186,7 @@ int load_driver_module_named(const char* name, const char* filepath) {
     if (!filepath || !name) return -1;
     printk("[LOADER] Surucu yukleniyor (%s): %s\n", name, filepath);
 
-    uint32_t entry_point = load_elf_or_binary(filepath);
+    uint64_t entry_point = load_elf_or_binary(filepath);
     if (!entry_point) {
         printk("Hata: Surucu yuklenemedi!\n");
         return -1;
@@ -790,7 +1194,7 @@ int load_driver_module_named(const char* name, const char* filepath) {
 
     static KernelAPI kapi;
     memset(&kapi, 0, sizeof(KernelAPI));
-    kapi.printk = printk;
+    kapi.printk = serial_printf;
     kapi.inb = inb;
     kapi.outb = outb;
     kapi.pci_read32 = pci_read32;
