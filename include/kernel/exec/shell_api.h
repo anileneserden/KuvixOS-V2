@@ -23,6 +23,7 @@ typedef struct shell_api {
     void (*clear)(void);
     void (*set_color)(uint32_t fg, uint32_t bg);
     int  (*spawn)(const char* path);
+    int  (*exec_cmd)(int argc, char** argv);
     void (*exit_shell)(int code);
 } shell_api_t;
 
