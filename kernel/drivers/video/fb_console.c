@@ -10,6 +10,7 @@
 #include <stdbool.h>
 
 #include <kernel/printk.h>
+#include <kernel/serial.h>
 
 // ✅ default: boot'ta console açık, desktop'a geçince kapatılacak.
 static bool g_enabled = true;
@@ -148,13 +149,15 @@ void fb_console_write(const char* s) {
 }
 
 void fb_console_clear(void) {
-    // ✅ cursor state her zaman resetlensin
     cur_x = 0;
     cur_y = 0;
 
     if (!g_enabled) return;
+    serial_write("[FBCLR] gfx_clear start\n");
     gfx_clear(g_bg);
+    serial_write("[FBCLR] gfx_clear done, present start\n");
     fb_present();
+    serial_write("[FBCLR] present done\n");
 }
 
 void fb_console_flush(void) {
