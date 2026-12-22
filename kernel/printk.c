@@ -61,24 +61,49 @@ static inline void outc_target(log_target_t target, char c) {
     }
 }
 
-static void print_int_padded_target(log_target_t target, int value, int base, int width, char pad_char, bool is_signed) {
-    char buf[32];
+static void print_u64_padded_target(log_target_t target, uint64_t value, int base, int width, char pad_char) {
+    char buf[65];
     int i = 0;
     const char *digits = "0123456789ABCDEF";
-    bool negative = false;
-
-    if (is_signed && value < 0 && base == 10) {
-        negative = true;
-        value = -value;
-    }
 
     if (value == 0) {
         buf[i++] = '0';
     } else {
-        unsigned int uv = (unsigned int)value;
+        while (value > 0) {
+            buf[i++] = digits[value % (uint64_t)base];
+            value /= (uint64_t)base;
+        }
+    }
+
+    while (i < width) {
+        buf[i++] = pad_char;
+    }
+
+    while (i--) {
+        outc_target(target, buf[i]);
+    }
+}
+
+static void print_i64_padded_target(log_target_t target, int64_t value, int base, int width, char pad_char, bool is_signed) {
+    char buf[65];
+    int i = 0;
+    const char *digits = "0123456789ABCDEF";
+    bool negative = false;
+    uint64_t uv;
+
+    if (is_signed && value < 0 && base == 10) {
+        negative = true;
+        uv = (uint64_t)(-(value + 1)) + 1ULL;
+    } else {
+        uv = (uint64_t)value;
+    }
+
+    if (uv == 0) {
+        buf[i++] = '0';
+    } else {
         while (uv > 0) {
-            buf[i++] = digits[uv % (unsigned)base];
-            uv /= (unsigned)base;
+            buf[i++] = digits[uv % (uint64_t)base];
+            uv /= (uint64_t)base;
         }
     }
 
@@ -97,27 +122,12 @@ static void print_int_padded_target(log_target_t target, int value, int base, in
     }
 }
 
+static void print_int_padded_target(log_target_t target, int value, int base, int width, char pad_char, bool is_signed) {
+    print_i64_padded_target(target, (int64_t)value, base, width, pad_char, is_signed);
+}
+
 static void print_uint_padded_target(log_target_t target, unsigned int value, int base, int width, char pad_char) {
-    char buf[32];
-    int i = 0;
-    const char *digits = "0123456789ABCDEF";
-
-    if (value == 0) {
-        buf[i++] = '0';
-    } else {
-        while (value > 0) {
-            buf[i++] = digits[value % (unsigned)base];
-            value /= (unsigned)base;
-        }
-    }
-
-    while (i < width) {
-        buf[i++] = pad_char;
-    }
-
-    while (i--) {
-        outc_target(target, buf[i]);
-    }
+    print_u64_padded_target(target, (uint64_t)value, base, width, pad_char);
 }
 
 static void vprintk_target(log_target_t target, const char* fmt, va_list args) {
@@ -174,6 +184,7 @@ static void vprintk_target(log_target_t target, const char* fmt, va_list args) {
 
         char pad_char = ' ';
         int width = 0;
+        int long_len = 0;
 
         if (*p == '0') {
             pad_char = '0';
@@ -185,6 +196,15 @@ static void vprintk_target(log_target_t target, const char* fmt, va_list args) {
             p++;
         }
 
+        while (*p == 'l') {
+            long_len++;
+            p++;
+        }
+        if (*p == 'z') {
+            long_len = (sizeof(uintptr_t) == 8) ? 2 : 1;
+            p++;
+        }
+
         switch (*p) {
             case 's': {
                 const char* s = va_arg(args, const char*);
@@ -193,10 +213,22 @@ static void vprintk_target(log_target_t target, const char* fmt, va_list args) {
                 break;
             }
             case 'd':
-                print_int_padded_target(target, va_arg(args, int), 10, width, pad_char, true);
+                if (long_len >= 2) {
+                    print_i64_padded_target(target, va_arg(args, int64_t), 10, width, pad_char, true);
+                } else if (long_len == 1) {
+                    print_i64_padded_target(target, (int64_t)va_arg(args, long), 10, width, pad_char, true);
+                } else {
+                    print_int_padded_target(target, va_arg(args, int), 10, width, pad_char, true);
+                }
                 break;
             case 'x':
-                print_uint_padded_target(target, va_arg(args, unsigned int), 16, width, pad_char);
+                if (long_len >= 2) {
+                    print_u64_padded_target(target, va_arg(args, uint64_t), 16, width, pad_char);
+                } else if (long_len == 1) {
+                    print_u64_padded_target(target, (uint64_t)va_arg(args, unsigned long), 16, width, pad_char);
+                } else {
+                    print_uint_padded_target(target, va_arg(args, unsigned int), 16, width, pad_char);
+                }
                 break;
             case 'c':
                 outc_target(target, (char)va_arg(args, int));
@@ -210,23 +242,41 @@ static void vprintk_target(log_target_t target, const char* fmt, va_list args) {
                 break;
             }
             case 'u':
-                print_uint_padded_target(target, va_arg(args, unsigned int), 10, width, pad_char);
+                if (long_len >= 2) {
+                    print_u64_padded_target(target, va_arg(args, uint64_t), 10, width, pad_char);
+                } else if (long_len == 1) {
+                    print_u64_padded_target(target, (uint64_t)va_arg(args, unsigned long), 10, width, pad_char);
+                } else {
+                    print_uint_padded_target(target, va_arg(args, unsigned int), 10, width, pad_char);
+                }
                 break;
             case 'p': {
                 uintptr_t pv = (uintptr_t)va_arg(args, void*);
                 outc_target(target, '0');
                 outc_target(target, 'x');
-                print_uint_padded_target(target, (unsigned int)pv, 16, 8, '0');
+                print_u64_padded_target(target, (uint64_t)pv, 16, (int)(sizeof(uintptr_t) * 2), '0');
                 break;
             }
             case '%':
                 outc_target(target, '%');
                 break;
             case 'o':
-                print_uint_padded_target(target, va_arg(args, unsigned int), 8, width, pad_char);
+                if (long_len >= 2) {
+                    print_u64_padded_target(target, va_arg(args, uint64_t), 8, width, pad_char);
+                } else if (long_len == 1) {
+                    print_u64_padded_target(target, (uint64_t)va_arg(args, unsigned long), 8, width, pad_char);
+                } else {
+                    print_uint_padded_target(target, va_arg(args, unsigned int), 8, width, pad_char);
+                }
                 break;
             default:
                 outc_target(target, '%');
+                if (long_len == 2) {
+                    outc_target(target, 'l');
+                    outc_target(target, 'l');
+                } else if (long_len == 1) {
+                    outc_target(target, 'l');
+                }
                 outc_target(target, *p);
                 break;
         }
@@ -268,8 +318,8 @@ static inline void outc_to_buf(buf_context_t* ctx, char c) {
     *(ctx->ptr) = '\0';
 }
 
-static void print_uint_buf(buf_context_t* ctx, unsigned int value, int base) {
-    char buf[32];
+static void print_u64_buf(buf_context_t* ctx, uint64_t value, int base) {
+    char buf[65];
     int i = 0;
     const char *digits = "0123456789ABCDEF";
 
@@ -279,13 +329,28 @@ static void print_uint_buf(buf_context_t* ctx, unsigned int value, int base) {
     }
 
     while (value > 0) {
-        buf[i++] = digits[value % (unsigned)base];
-        value /= (unsigned)base;
+        buf[i++] = digits[value % (uint64_t)base];
+        value /= (uint64_t)base;
     }
 
     while (i--) {
         outc_to_buf(ctx, buf[i]);
     }
+}
+
+static void print_i64_buf(buf_context_t* ctx, int64_t value) {
+    uint64_t uv;
+    if (value < 0) {
+        outc_to_buf(ctx, '-');
+        uv = (uint64_t)(-(value + 1)) + 1ULL;
+    } else {
+        uv = (uint64_t)value;
+    }
+    print_u64_buf(ctx, uv, 10);
+}
+
+static void print_uint_buf(buf_context_t* ctx, unsigned int value, int base) {
+    print_u64_buf(ctx, (uint64_t)value, base);
 }
 
 int ksprintf(char *buf, const char* fmt, ...) {
@@ -302,7 +367,16 @@ int ksprintf(char *buf, const char* fmt, ...) {
         }
 
         p++;
+        int long_len = 0;
         while (*p >= '0' && *p <= '9') p++;
+        while (*p == 'l') {
+            long_len++;
+            p++;
+        }
+        if (*p == 'z') {
+            long_len = (sizeof(uintptr_t) == 8) ? 2 : 1;
+            p++;
+        }
 
         switch (*p) {
             case 's': {
@@ -312,14 +386,41 @@ int ksprintf(char *buf, const char* fmt, ...) {
                 break;
             }
             case 'd':
+                if (long_len >= 2) {
+                    print_i64_buf(&ctx, va_arg(args, int64_t));
+                } else if (long_len == 1) {
+                    print_i64_buf(&ctx, (int64_t)va_arg(args, long));
+                } else {
+                    print_i64_buf(&ctx, (int64_t)va_arg(args, int));
+                }
+                break;
             case 'u':
-                print_uint_buf(&ctx, (unsigned int)va_arg(args, int), 10);
+                if (long_len >= 2) {
+                    print_u64_buf(&ctx, va_arg(args, uint64_t), 10);
+                } else if (long_len == 1) {
+                    print_u64_buf(&ctx, (uint64_t)va_arg(args, unsigned long), 10);
+                } else {
+                    print_uint_buf(&ctx, va_arg(args, unsigned int), 10);
+                }
                 break;
             case 'x':
                 outc_to_buf(&ctx, '0');
                 outc_to_buf(&ctx, 'x');
-                print_uint_buf(&ctx, va_arg(args, unsigned int), 16);
+                if (long_len >= 2) {
+                    print_u64_buf(&ctx, va_arg(args, uint64_t), 16);
+                } else if (long_len == 1) {
+                    print_u64_buf(&ctx, (uint64_t)va_arg(args, unsigned long), 16);
+                } else {
+                    print_uint_buf(&ctx, va_arg(args, unsigned int), 16);
+                }
                 break;
+            case 'p': {
+                uintptr_t pv = (uintptr_t)va_arg(args, void*);
+                outc_to_buf(&ctx, '0');
+                outc_to_buf(&ctx, 'x');
+                print_u64_buf(&ctx, (uint64_t)pv, 16);
+                break;
+            }
             case 'c':
                 outc_to_buf(&ctx, (char)va_arg(args, int));
                 break;
@@ -328,6 +429,12 @@ int ksprintf(char *buf, const char* fmt, ...) {
                 break;
             default:
                 outc_to_buf(&ctx, '%');
+                if (long_len == 2) {
+                    outc_to_buf(&ctx, 'l');
+                    outc_to_buf(&ctx, 'l');
+                } else if (long_len == 1) {
+                    outc_to_buf(&ctx, 'l');
+                }
                 outc_to_buf(&ctx, *p);
                 break;
         }
