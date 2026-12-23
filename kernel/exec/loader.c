@@ -493,6 +493,13 @@ static int kernel_set_cwd(const char* path) {
     return vfs_set_cwd(path) ? 0 : -1;
 }
 
+static int kernel_mkdir(const char* path) {
+    if (!path || path[0] == '\0') return -1;
+    int ok = vfs_mkdir(path);
+    serial_printf("[MKDIR-DBG] path='%s' vfs_mkdir=%d\n", path, ok);
+    return ok ? 0 : -1;
+}
+
 #define READ_DIR_MAX_NAMES 128
 #define READ_DIR_NAME_MAX  64
 
@@ -1235,6 +1242,23 @@ static int kernel_get_driver_value(const char* driver_name, const char* key, cha
     return -1;
 }
 
+static int kernel_read_dir_u32(const char* path, char* buffer, uint32_t max_size) {
+    return kernel_read_dir(path, buffer, (size_t)max_size);
+}
+
+static int kernel_get_driver_value_u32(const char* driver_name, const char* key, char* out_buf, uint32_t max_size) {
+    return kernel_get_driver_value(driver_name, key, out_buf, (size_t)max_size);
+}
+
+static int kernel_get_cwd_u32(char* buffer, uint32_t max_size) {
+    return kernel_get_cwd(buffer, (size_t)max_size);
+}
+
+static int cmd_write_file_wrapper(const char* path, const char* buffer, uint32_t size) {
+    if (!path || (!buffer && size > 0)) return -1;
+    return kvxfs_write_all(path, (const uint8_t*)buffer, size);
+}
+
 void* getDriverFunction(const char* driver_name, const char* function_name) {
     if (!driver_name || !function_name) return 0;
 
@@ -1506,15 +1530,16 @@ int load_command_module(const char* filepath, int argc, char** argv) {
     memset(&g_cmd_api, 0, sizeof(CmdAPI));
     g_cmd_api.print            = cmd_print_wrapper;
     g_cmd_api.get_key          = kernel_get_key;
-    g_cmd_api.read_file        = kernel_read_file;
-    g_cmd_api.read_dir         = kernel_read_dir;
+    g_cmd_api.read_file        = kernel_read_file_u32;
+    g_cmd_api.read_dir         = kernel_read_dir_u32;
     g_cmd_api.get_file_size    = kernel_get_file_size;
-    g_cmd_api.write_file       = (int (*)(const char*, const char*, size_t))kvxfs_write_all;
-    g_cmd_api.get_driver_value = kernel_get_driver_value;
+    g_cmd_api.write_file       = cmd_write_file_wrapper;
+    g_cmd_api.get_driver_value = kernel_get_driver_value_u32;
     g_cmd_api.load_driver      = load_driver_module_named;
-    g_cmd_api.get_cwd          = kernel_get_cwd;
+    g_cmd_api.get_cwd          = kernel_get_cwd_u32;
     g_cmd_api.set_cwd          = kernel_set_cwd;
     g_cmd_api.clear            = cmd_clear_wrapper;
+    g_cmd_api.mkdir            = kernel_mkdir;
 
     typedef void (*cmd_entry_t)(int, char**, CmdAPI*);
     cmd_entry_t start_cmd = (cmd_entry_t)(uintptr_t)entry_point;
