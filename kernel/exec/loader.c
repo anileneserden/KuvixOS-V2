@@ -493,18 +493,46 @@ static int kernel_set_cwd(const char* path) {
     return vfs_set_cwd(path) ? 0 : -1;
 }
 
+#define READ_DIR_MAX_NAMES 128
+#define READ_DIR_NAME_MAX  64
+
 typedef struct {
     char*    buf;
     uint32_t cap;
     uint32_t pos;
-    int      count;
+    uint32_t count;
+    char     seen[READ_DIR_MAX_NAMES][READ_DIR_NAME_MAX];
+    uint32_t seen_count;
 } read_dir_ctx_t;
 
-static const char* basename_slash(const char* path) {
+static int read_dir_has_seen(const read_dir_ctx_t* ctx, const char* name) {
+    if (!ctx || !name) return 0;
+    for (uint32_t i = 0; i < ctx->seen_count; i++) {
+        if (strcmp(ctx->seen[i], name) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void read_dir_mark_seen(read_dir_ctx_t* ctx, const char* name) {
+    if (!ctx || !name || ctx->seen_count >= READ_DIR_MAX_NAMES) return;
+    uint32_t i = 0;
+    while (name[i] && i + 1 < READ_DIR_NAME_MAX) {
+        ctx->seen[ctx->seen_count][i] = name[i];
+        i++;
+    }
+    ctx->seen[ctx->seen_count][i] = '\0';
+    ctx->seen_count++;
+}
+
+static const char* loader_basename_slash(const char* path) {
     if (!path) return "";
     const char* last = path;
-    for (const char* p = path; *p != '\0'; p++) {
-        if (*p == '/') last = p + 1;
+    for (const char* p = path; *p; p++) {
+        if (*p == '/' && p[1] != '\0') {
+            last = p + 1;
+        }
     }
     return last;
 }
@@ -514,13 +542,19 @@ static int read_dir_collect_cb(const char* path, uint32_t size, void* u) {
     read_dir_ctx_t* ctx = (read_dir_ctx_t*)u;
     if (!ctx || !ctx->buf || ctx->cap == 0 || !path) return 0;
 
-    const char* name = basename_slash(path);
+    /* Tampon zaten doluysa erken dur */
+    if (ctx->pos + 1 >= ctx->cap) return 0;
+
+    const char* name = loader_basename_slash(path);
     if (!name || name[0] == '\0') return 1;
     if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return 1;
 
+    /* ramfs / toyfs / kvxfs birlesimindeki tekrarli isimleri atla */
+    if (read_dir_has_seen(ctx, name)) return 1;
+
     uint32_t nlen = (uint32_t)strlen(name);
-    /* name + '\n' + '\0' icin yer var mi kontrol et */
     if (ctx->pos + nlen + 2 > ctx->cap) {
+        ctx->buf[ctx->cap - 1] = '\0';
         return 0;
     }
 
@@ -529,36 +563,39 @@ static int read_dir_collect_cb(const char* path, uint32_t size, void* u) {
     ctx->buf[ctx->pos++] = '\n';
     ctx->buf[ctx->pos] = '\0';
     ctx->count++;
+    read_dir_mark_seen(ctx, name);
     return 1;
 }
 
 static int kernel_read_dir(const char* path, char* buffer, size_t max_size) {
     if (!buffer || max_size == 0) return -1;
 
+    memset(buffer, 0, max_size);
+
     char resolved[VFS_PATH_MAX];
     const char* input = (path && path[0] != '\0') ? path : ".";
     if (!vfs_resolve_path(input, resolved, sizeof(resolved))) {
-        buffer[0] = '\0';
         return -1;
     }
 
     if (!vfs_is_dir(resolved)) {
+        return -1;
+    }
+
+    read_dir_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.buf = buffer;
+    ctx.cap = (uint32_t)(max_size > 0xFFFFFFFFu ? 0xFFFFFFFFu : max_size);
+
+    if (!vfs_list(resolved, read_dir_collect_cb, &ctx)) {
         buffer[0] = '\0';
         return -1;
     }
 
-    buffer[0] = '\0';
-    read_dir_ctx_t ctx = {
-        .buf = buffer,
-        .cap = (uint32_t)max_size,
-        .pos = 0,
-        .count = 0
-    };
-
-    if (!vfs_list(resolved, read_dir_collect_cb, &ctx)) {
-        return -1;
+    if (ctx.pos >= max_size) {
+        ctx.pos = (uint32_t)(max_size - 1);
     }
-
+    buffer[ctx.pos] = '\0';
     return (int)ctx.pos;
 }
 
