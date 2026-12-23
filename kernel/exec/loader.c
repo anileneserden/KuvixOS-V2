@@ -500,6 +500,24 @@ static int kernel_mkdir(const char* path) {
     return ok ? 0 : -1;
 }
 
+static int kernel_rmdir(const char* path) {
+    if (!path || path[0] == '\0' || strcmp(path, "/") == 0) return -1;
+
+    char resolved[VFS_PATH_MAX];
+    if (!vfs_resolve_path(path, resolved, sizeof(resolved))) {
+        return -1;
+    }
+
+    vfs_stat_t st;
+    if (!vfs_stat(resolved, &st) || st.type != VFS_T_DIR) {
+        return -1;
+    }
+
+    int ok = vfs_remove(resolved);
+    serial_printf("[RMDIR-DBG] path='%s' vfs_remove=%d\n", resolved, ok);
+    return ok ? 0 : -1;
+}
+
 #define READ_DIR_MAX_NAMES 128
 #define READ_DIR_NAME_MAX  64
 
@@ -1540,6 +1558,7 @@ int load_command_module(const char* filepath, int argc, char** argv) {
     g_cmd_api.set_cwd          = kernel_set_cwd;
     g_cmd_api.clear            = cmd_clear_wrapper;
     g_cmd_api.mkdir            = kernel_mkdir;
+    g_cmd_api.rmdir            = kernel_rmdir;
 
     typedef void (*cmd_entry_t)(int, char**, CmdAPI*);
     cmd_entry_t start_cmd = (cmd_entry_t)(uintptr_t)entry_point;

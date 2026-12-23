@@ -17,6 +17,7 @@ typedef struct {
     int  (*set_cwd)(const char* path);
     void (*clear)(void);
     int  (*mkdir)(const char* path);
+    int  (*rmdir)(const char* path);
 } CmdAPI;
 
 #endif
