@@ -996,17 +996,40 @@ static void shell_api_set_color(uint32_t fg, uint32_t bg) {
 static int shell_api_spawn(const char* path) {
     if (!path || path[0] == '\0') return -1;
 
+    char cmd_copy[256];
+    strncpy(cmd_copy, path, sizeof(cmd_copy) - 1);
+    cmd_copy[sizeof(cmd_copy) - 1] = '\0';
+
+    char* argv[16];
+    int argc = 0;
+
+    char* p = cmd_copy;
+    while (*p != '\0' && argc < 15) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '\0') break;
+
+        argv[argc++] = p;
+        while (*p != '\0' && *p != ' ' && *p != '\t') p++;
+        if (*p != '\0') {
+            *p = '\0';
+            p++;
+        }
+    }
+    argv[argc] = 0;
+
+    if (argc == 0) return -1;
+
+    const char* cmd_name = argv[0];
     char resolved[128];
-    if (path[0] == '/') {
-        strncpy(resolved, path, sizeof(resolved) - 1);
+    if (cmd_name[0] == '/') {
+        strncpy(resolved, cmd_name, sizeof(resolved) - 1);
         resolved[sizeof(resolved) - 1] = '\0';
     } else {
-        /* /bin/<path> kontrolu */
         size_t pfx_len = 5; /* "/bin/" */
-        size_t plen = strlen(path);
+        size_t plen = strlen(cmd_name);
         if (pfx_len + plen >= sizeof(resolved)) return -1;
         memcpy(resolved, "/bin/", pfx_len);
-        memcpy(resolved + pfx_len, path, plen + 1);
+        memcpy(resolved + pfx_len, cmd_name, plen + 1);
     }
 
     vfs_stat_t st;
@@ -1014,7 +1037,7 @@ static int shell_api_spawn(const char* path) {
         return -1;
     }
 
-    return load_command_module(resolved, 0, 0);
+    return load_command_module(resolved, argc, argv);
 }
 
 static void shell_api_exit(int code) {
