@@ -493,18 +493,71 @@ static int kernel_set_cwd(const char* path) {
     return vfs_set_cwd(path) ? 0 : -1;
 }
 
+static int kernel_mkdir(const char* path) {
+    if (!path || path[0] == '\0') return -1;
+    int ok = vfs_mkdir(path);
+    serial_printf("[MKDIR-DBG] path='%s' vfs_mkdir=%d\n", path, ok);
+    return ok ? 0 : -1;
+}
+
+static int kernel_rmdir(const char* path) {
+    if (!path || path[0] == '\0' || strcmp(path, "/") == 0) return -1;
+
+    char resolved[VFS_PATH_MAX];
+    if (!vfs_resolve_path(path, resolved, sizeof(resolved))) {
+        return -1;
+    }
+
+    vfs_stat_t st;
+    if (!vfs_stat(resolved, &st) || st.type != VFS_T_DIR) {
+        return -1;
+    }
+
+    int ok = vfs_remove(resolved);
+    serial_printf("[RMDIR-DBG] path='%s' vfs_remove=%d\n", resolved, ok);
+    return ok ? 0 : -1;
+}
+
+#define READ_DIR_MAX_NAMES 128
+#define READ_DIR_NAME_MAX  64
+
 typedef struct {
     char*    buf;
     uint32_t cap;
     uint32_t pos;
-    int      count;
+    uint32_t count;
+    char     seen[READ_DIR_MAX_NAMES][READ_DIR_NAME_MAX];
+    uint32_t seen_count;
 } read_dir_ctx_t;
 
-static const char* basename_slash(const char* path) {
+static int read_dir_has_seen(const read_dir_ctx_t* ctx, const char* name) {
+    if (!ctx || !name) return 0;
+    for (uint32_t i = 0; i < ctx->seen_count; i++) {
+        if (strcmp(ctx->seen[i], name) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void read_dir_mark_seen(read_dir_ctx_t* ctx, const char* name) {
+    if (!ctx || !name || ctx->seen_count >= READ_DIR_MAX_NAMES) return;
+    uint32_t i = 0;
+    while (name[i] && i + 1 < READ_DIR_NAME_MAX) {
+        ctx->seen[ctx->seen_count][i] = name[i];
+        i++;
+    }
+    ctx->seen[ctx->seen_count][i] = '\0';
+    ctx->seen_count++;
+}
+
+static const char* loader_basename_slash(const char* path) {
     if (!path) return "";
     const char* last = path;
-    for (const char* p = path; *p != '\0'; p++) {
-        if (*p == '/') last = p + 1;
+    for (const char* p = path; *p; p++) {
+        if (*p == '/' && p[1] != '\0') {
+            last = p + 1;
+        }
     }
     return last;
 }
@@ -514,13 +567,19 @@ static int read_dir_collect_cb(const char* path, uint32_t size, void* u) {
     read_dir_ctx_t* ctx = (read_dir_ctx_t*)u;
     if (!ctx || !ctx->buf || ctx->cap == 0 || !path) return 0;
 
-    const char* name = basename_slash(path);
+    /* Tampon zaten doluysa erken dur */
+    if (ctx->pos + 1 >= ctx->cap) return 0;
+
+    const char* name = loader_basename_slash(path);
     if (!name || name[0] == '\0') return 1;
     if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return 1;
 
+    /* ramfs / toyfs / kvxfs birlesimindeki tekrarli isimleri atla */
+    if (read_dir_has_seen(ctx, name)) return 1;
+
     uint32_t nlen = (uint32_t)strlen(name);
-    /* name + '\n' + '\0' icin yer var mi kontrol et */
     if (ctx->pos + nlen + 2 > ctx->cap) {
+        ctx->buf[ctx->cap - 1] = '\0';
         return 0;
     }
 
@@ -529,36 +588,39 @@ static int read_dir_collect_cb(const char* path, uint32_t size, void* u) {
     ctx->buf[ctx->pos++] = '\n';
     ctx->buf[ctx->pos] = '\0';
     ctx->count++;
+    read_dir_mark_seen(ctx, name);
     return 1;
 }
 
 static int kernel_read_dir(const char* path, char* buffer, size_t max_size) {
     if (!buffer || max_size == 0) return -1;
 
+    memset(buffer, 0, max_size);
+
     char resolved[VFS_PATH_MAX];
     const char* input = (path && path[0] != '\0') ? path : ".";
     if (!vfs_resolve_path(input, resolved, sizeof(resolved))) {
-        buffer[0] = '\0';
         return -1;
     }
 
     if (!vfs_is_dir(resolved)) {
+        return -1;
+    }
+
+    read_dir_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.buf = buffer;
+    ctx.cap = (uint32_t)(max_size > 0xFFFFFFFFu ? 0xFFFFFFFFu : max_size);
+
+    if (!vfs_list(resolved, read_dir_collect_cb, &ctx)) {
         buffer[0] = '\0';
         return -1;
     }
 
-    buffer[0] = '\0';
-    read_dir_ctx_t ctx = {
-        .buf = buffer,
-        .cap = (uint32_t)max_size,
-        .pos = 0,
-        .count = 0
-    };
-
-    if (!vfs_list(resolved, read_dir_collect_cb, &ctx)) {
-        return -1;
+    if (ctx.pos >= max_size) {
+        ctx.pos = (uint32_t)(max_size - 1);
     }
-
+    buffer[ctx.pos] = '\0';
     return (int)ctx.pos;
 }
 
@@ -1198,6 +1260,23 @@ static int kernel_get_driver_value(const char* driver_name, const char* key, cha
     return -1;
 }
 
+static int kernel_read_dir_u32(const char* path, char* buffer, uint32_t max_size) {
+    return kernel_read_dir(path, buffer, (size_t)max_size);
+}
+
+static int kernel_get_driver_value_u32(const char* driver_name, const char* key, char* out_buf, uint32_t max_size) {
+    return kernel_get_driver_value(driver_name, key, out_buf, (size_t)max_size);
+}
+
+static int kernel_get_cwd_u32(char* buffer, uint32_t max_size) {
+    return kernel_get_cwd(buffer, (size_t)max_size);
+}
+
+static int cmd_write_file_wrapper(const char* path, const char* buffer, uint32_t size) {
+    if (!path || (!buffer && size > 0)) return -1;
+    return kvxfs_write_all(path, (const uint8_t*)buffer, size);
+}
+
 void* getDriverFunction(const char* driver_name, const char* function_name) {
     if (!driver_name || !function_name) return 0;
 
@@ -1469,15 +1548,17 @@ int load_command_module(const char* filepath, int argc, char** argv) {
     memset(&g_cmd_api, 0, sizeof(CmdAPI));
     g_cmd_api.print            = cmd_print_wrapper;
     g_cmd_api.get_key          = kernel_get_key;
-    g_cmd_api.read_file        = kernel_read_file;
-    g_cmd_api.read_dir         = kernel_read_dir;
+    g_cmd_api.read_file        = kernel_read_file_u32;
+    g_cmd_api.read_dir         = kernel_read_dir_u32;
     g_cmd_api.get_file_size    = kernel_get_file_size;
-    g_cmd_api.write_file       = (int (*)(const char*, const char*, size_t))kvxfs_write_all;
-    g_cmd_api.get_driver_value = kernel_get_driver_value;
+    g_cmd_api.write_file       = cmd_write_file_wrapper;
+    g_cmd_api.get_driver_value = kernel_get_driver_value_u32;
     g_cmd_api.load_driver      = load_driver_module_named;
-    g_cmd_api.get_cwd          = kernel_get_cwd;
+    g_cmd_api.get_cwd          = kernel_get_cwd_u32;
     g_cmd_api.set_cwd          = kernel_set_cwd;
     g_cmd_api.clear            = cmd_clear_wrapper;
+    g_cmd_api.mkdir            = kernel_mkdir;
+    g_cmd_api.rmdir            = kernel_rmdir;
 
     typedef void (*cmd_entry_t)(int, char**, CmdAPI*);
     cmd_entry_t start_cmd = (cmd_entry_t)(uintptr_t)entry_point;
