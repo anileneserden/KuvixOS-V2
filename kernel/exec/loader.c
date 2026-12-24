@@ -1260,6 +1260,65 @@ static int kernel_get_driver_value(const char* driver_name, const char* key, cha
     return -1;
 }
 
+typedef struct {
+    uint8_t  active;
+    uint8_t  dev_addr;
+    uint32_t last_lba;
+    uint32_t blk_size;
+    char     vendor[9];
+    char     product[17];
+} loader_msc_info_t;
+
+typedef struct {
+    uint32_t          dev_idx;
+    loader_msc_info_t out_info;
+} loader_msc_info_req_t;
+
+static int kernel_list_block_devs(cmd_block_dev_t* out_devs, uint32_t max_devs) {
+    if (!out_devs || max_devs == 0) return -1;
+
+    uint32_t count = 0;
+
+    /* 1. ATA kök disk (sda) */
+    cmd_block_dev_t* sda = &out_devs[count++];
+    memset(sda, 0, sizeof(*sda));
+    strcpy(sda->name, "sda");
+    strcpy(sda->transport, "ata");
+    strcpy(sda->model, "QEMU HARDDISK");
+    sda->sector_size = 512;
+    sda->sector_count = 0;
+
+    /* 2. EHCI Mass Storage aygıtları (sdb, sdc...) */
+    for (int i = 0; i < g_driver_count && count < max_devs; i++) {
+        if (strcmp(g_drivers[i].name, "ehci") == 0 && g_drivers[i].ops.control) {
+            uint32_t msc_cnt = 0;
+            if (g_drivers[i].ops.control("usb_msc_count", &msc_cnt, sizeof(msc_cnt)) == 0) {
+                for (uint32_t m = 0; m < msc_cnt && count < max_devs; m++) {
+                    loader_msc_info_req_t req;
+                    memset(&req, 0, sizeof(req));
+                    req.dev_idx = m;
+                    if (g_drivers[i].ops.control("usb_msc_info", &req, sizeof(req)) == 0 &&
+                        req.out_info.active) {
+                        cmd_block_dev_t* dev = &out_devs[count];
+                        memset(dev, 0, sizeof(*dev));
+                        dev->name[0] = 's';
+                        dev->name[1] = 'd';
+                        dev->name[2] = (char)('a' + count);
+                        dev->name[3] = '\0';
+                        strcpy(dev->transport, "usb-msc");
+                        strncpy(dev->model, req.out_info.product, sizeof(dev->model) - 1);
+                        dev->sector_size = req.out_info.blk_size ? req.out_info.blk_size : 512;
+                        dev->sector_count = (uint64_t)req.out_info.last_lba + 1ULL;
+                        count++;
+                    }
+                }
+            }
+        }
+    }
+
+    return (int)count;
+}
+
 static int kernel_read_dir_u32(const char* path, char* buffer, uint32_t max_size) {
     return kernel_read_dir(path, buffer, (size_t)max_size);
 }
@@ -1559,6 +1618,7 @@ int load_command_module(const char* filepath, int argc, char** argv) {
     g_cmd_api.clear            = cmd_clear_wrapper;
     g_cmd_api.mkdir            = kernel_mkdir;
     g_cmd_api.rmdir            = kernel_rmdir;
+    g_cmd_api.list_block_devs  = kernel_list_block_devs;
 
     typedef void (*cmd_entry_t)(int, char**, CmdAPI*);
     cmd_entry_t start_cmd = (cmd_entry_t)(uintptr_t)entry_point;

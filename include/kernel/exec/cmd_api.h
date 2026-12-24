@@ -5,6 +5,14 @@
 #include <stddef.h>
 
 typedef struct {
+    char     name[16];       /* sda, sdb... */
+    char     transport[16];  /* ata, usb-msc */
+    char     model[32];      /* QEMU HARDDISK vb. */
+    uint32_t sector_size;
+    uint64_t sector_count;
+} cmd_block_dev_t;
+
+typedef struct {
     void (*print)(const char* str);
     char (*get_key)(void);
     int  (*read_file)(const char* path, char* buffer, uint32_t max_size);
@@ -18,6 +26,7 @@ typedef struct {
     void (*clear)(void);
     int  (*mkdir)(const char* path);
     int  (*rmdir)(const char* path);
+    int  (*list_block_devs)(cmd_block_dev_t* out_devs, uint32_t max_devs);
 } CmdAPI;
 
 #endif
