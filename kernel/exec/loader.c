@@ -1,5 +1,6 @@
 #include <kernel/exec/loader.h>
 #include <kernel/exec/cmd_api.h>
+#include <kernel/block/block.h>
 
 #include <kernel/drivers/video/de_api.h>
 #include <kernel/drivers/video/login_api.h>
@@ -1217,6 +1218,8 @@ static void try_bind_fb_driver(const char* name) {
     }
 }
 
+static void loader_register_ehci_blockdevs(int drv_idx);
+
 static void register_driver_ops(const char* name, KDF_Operations* ops) {
     if (!name || !ops || g_driver_count >= MAX_LOADED_DRIVERS) return;
 
@@ -1240,6 +1243,7 @@ static void register_driver_ops(const char* name, KDF_Operations* ops) {
     int bound_idx = g_driver_count;
     g_driver_count++;
     try_bind_fb_driver(g_drivers[bound_idx].name);
+    loader_register_ehci_blockdevs(bound_idx);
 }
 
 static int kernel_get_driver_value(const char* driver_name, const char* key, char* out_buf, size_t max_size) {
@@ -1273,6 +1277,104 @@ typedef struct {
     uint32_t          dev_idx;
     loader_msc_info_t out_info;
 } loader_msc_info_req_t;
+
+typedef struct {
+    uint32_t dev_idx;
+    uint32_t lba;
+    uint16_t blocks;
+    void*    buf;
+} loader_msc_rw_req_t;
+
+#define LOADER_MAX_USB_BLOCKDEVS 8
+#define LOADER_MSC_MAX_BLOCKS    64u
+
+typedef struct {
+    int        drv_idx;
+    uint32_t   msc_idx;
+    blockdev_t dev;
+} loader_usb_blockdev_t;
+
+static loader_usb_blockdev_t g_usb_blockdevs[LOADER_MAX_USB_BLOCKDEVS];
+static int                   g_usb_blockdev_count = 0;
+
+static int loader_usb_msc_rw(blockdev_t* d, uint64_t lba, uint32_t count, void* buf, int is_write) {
+    loader_usb_blockdev_t* ctx = (loader_usb_blockdev_t*)(d ? d->user : 0);
+    if (!ctx || !buf || count == 0) return 0;
+    if (ctx->drv_idx < 0 || ctx->drv_idx >= g_driver_count) return 0;
+
+    KDF_Operations* ops = &g_drivers[ctx->drv_idx].ops;
+    if (!ops->control) return 0;
+
+    uint32_t sec_sz = d->sector_size ? d->sector_size : 512u;
+    uint8_t* p = (uint8_t*)buf;
+    uint64_t cur_lba = lba;
+    uint32_t rem = count;
+
+    while (rem > 0) {
+        uint16_t chunk = (rem > LOADER_MSC_MAX_BLOCKS) ? (uint16_t)LOADER_MSC_MAX_BLOCKS : (uint16_t)rem;
+        loader_msc_rw_req_t req;
+        memset(&req, 0, sizeof(req));
+        req.dev_idx = ctx->msc_idx;
+        req.lba     = (uint32_t)cur_lba;
+        req.blocks  = chunk;
+        req.buf     = p;
+
+        if (ops->control(is_write ? "usb_msc_write" : "usb_msc_read", &req, sizeof(req)) != 0) {
+            return 0;
+        }
+
+        cur_lba += chunk;
+        rem     -= chunk;
+        p       += (size_t)chunk * sec_sz;
+    }
+    return 1;
+}
+
+static int loader_usb_msc_read(blockdev_t* d, uint64_t lba, uint32_t count, void* out) {
+    return loader_usb_msc_rw(d, lba, count, out, 0);
+}
+
+static int loader_usb_msc_write(blockdev_t* d, uint64_t lba, uint32_t count, const void* in) {
+    return loader_usb_msc_rw(d, lba, count, (void*)in, 1);
+}
+
+static void loader_register_ehci_blockdevs(int drv_idx) {
+    if (drv_idx < 0 || drv_idx >= g_driver_count) return;
+    if (strcmp(g_drivers[drv_idx].name, "ehci") != 0) return;
+
+    KDF_Operations* ops = &g_drivers[drv_idx].ops;
+    if (!ops->control) return;
+
+    uint32_t msc_cnt = 0;
+    if (ops->control("usb_msc_count", &msc_cnt, sizeof(msc_cnt)) != 0) return;
+
+    for (uint32_t m = 0; m < msc_cnt && g_usb_blockdev_count < LOADER_MAX_USB_BLOCKDEVS; m++) {
+        loader_msc_info_req_t req;
+        memset(&req, 0, sizeof(req));
+        req.dev_idx = m;
+        if (ops->control("usb_msc_info", &req, sizeof(req)) != 0 || !req.out_info.active) {
+            continue;
+        }
+
+        loader_usb_blockdev_t* slot = &g_usb_blockdevs[g_usb_blockdev_count];
+        memset(slot, 0, sizeof(*slot));
+        slot->drv_idx = drv_idx;
+        slot->msc_idx = m;
+
+        slot->dev.sector_size  = req.out_info.blk_size ? req.out_info.blk_size : 512u;
+        slot->dev.sector_count = (uint64_t)req.out_info.last_lba + 1ULL;
+        slot->dev.user         = slot;
+        slot->dev.read         = loader_usb_msc_read;
+        slot->dev.write        = loader_usb_msc_write;
+
+        if (block_register(&slot->dev) >= 0) {
+            g_usb_blockdev_count++;
+            serial_printf("[BLOCK-USB] %s -> ehci msc%u sectors=%u blk=%u\n",
+                          slot->dev.name, m, (unsigned int)slot->dev.sector_count,
+                          slot->dev.sector_size);
+        }
+    }
+}
 
 static int kernel_list_block_devs(cmd_block_dev_t* out_devs, uint32_t max_devs) {
     if (!out_devs || max_devs == 0) return -1;
