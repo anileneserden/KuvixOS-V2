@@ -7,8 +7,10 @@ typedef int (*block_read_fn)(blockdev_t* d, uint64_t lba, uint32_t count, void* 
 typedef int (*block_write_fn)(blockdev_t* d, uint64_t lba, uint32_t count, const void* in);
 
 struct blockdev {
-    uint32_t sector_size;   // 512 bekliyoruz
-    void*    user;          // driver private
+    char           name[16];      /* sda, sdb, sdc... */
+    uint32_t       sector_size;   // 512 bekliyoruz
+    uint64_t       sector_count;  // bilinmiyorsa 0
+    void*          user;          // driver private
     block_read_fn  read;
-    block_write_fn write;   // yoksa 0 olabilir
+    block_write_fn write;         // yoksa 0 olabilir
 };
